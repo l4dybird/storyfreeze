@@ -32,6 +32,7 @@ import {
 } from './emulation-profile.js';
 import { raceAgainstTimeout } from './async-utils.js';
 import { isWorkerSessionProtocolFault } from './worker-session-protocol.js';
+import { measurePhase, type CapturePhaseTimings } from './capture-report.js';
 
 const disableAnimationStylePath = fileURLToPath(new URL('../../assets/disable-animation.css', import.meta.url));
 const maximumCapturesPerContext = 128;
@@ -229,6 +230,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
     logger: Logger,
     forwardConsoleLogs: boolean,
     fileSystem: FileSystem,
+    phases?: CapturePhaseTimings,
   ): Promise<ScreenshotResult> {
     this.currentVariantKey = variantKey;
     this.currentRetryCount = retryCount;
@@ -239,7 +241,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
       if (abandoned) fileSystem.releaseScreenshotBuffer(retainedBuffer);
     };
     const attempt = (async () => {
-      await this.recycleContextIfNeeded();
+      await measurePhase(phases, 'contextRecycle', () => this.recycleContextIfNeeded());
       const result = await this.captureAttempt(
         requestId,
         story,
@@ -248,6 +250,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
         forwardConsoleLogs,
         fileSystem,
         deadline,
+        phases,
       );
       if (result.buffer) this.capturesInContext += 1;
       retainedBuffer = result.buffer;
@@ -301,6 +304,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
     forwardConsoleLogs: boolean,
     fileSystem: FileSystem,
     deadline: CaptureDeadline,
+    phases?: CapturePhaseTimings,
   ): Promise<ScreenshotResult> {
     this.resourceWatcher!.clear();
     const unsubscribeConsole = this.page.subscribeConsole((message: BrowserConsoleMessage) => {
@@ -315,7 +319,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
     let attemptFailure: { error: unknown } | undefined;
 
     try {
-      const emittedOptions = await this.setCurrentStory(story, deadline);
+      const emittedOptions = await measurePhase(phases, 'story', () => this.setCurrentStory(story, deadline));
       const rootOptions = this.navigator!.rootOptions ?? emittedOptions;
       const mergedRoot = mergeScreenshotOptions(this.baseScreenshotOptions, rootOptions);
       const merged = mergeScreenshotOptions(
@@ -329,32 +333,35 @@ export class CapturingBrowser extends PlaywrightRuntime {
       if (merged.skip) {
         await Promise.race([this.waitForDebugInput(), deadline.interruption]);
         result = { buffer: null, succeeded: true, variantKeysToPush, defaultVariantSuffix: '' };
-      } else if (await this.setViewport(merged, deadline)) {
-        await this.applyInteractions(merged);
-        await this.waitForResources(merged, deadline);
-        const visual = await this.page.waitForVisualCommit(
-          { paintFallbackMs: 250, timeoutMs: deadline.remaining(3000) },
-          deadline.signal,
+      } else if (await measurePhase(phases, 'viewport', () => this.setViewport(merged, deadline))) {
+        await measurePhase(phases, 'interactions', () => this.applyInteractions(merged));
+        await measurePhase(phases, 'resources', () => this.waitForResources(merged, deadline));
+        const visual = await measurePhase(phases, 'visualCommit', () =>
+          this.page.waitForVisualCommit({ paintFallbackMs: 250, timeoutMs: deadline.remaining(3000) }, deadline.signal),
         );
         if (visual.didTimeout) this.opt.logger.warn(`Visual commit timed out for story ${story.id}; capturing anyway.`);
 
-        buffer = await this.page.screenshot(
-          {
-            fullPage: merged.fullPage,
-            omitBackground: merged.omitBackground,
-            captureBeyondViewport: merged.captureBeyondViewport,
-            clip: merged.clip ?? undefined,
-          },
-          (dimensions, capture) =>
-            fileSystem.captureScreenshot(estimateScreenshotBufferReservation(dimensions), capture, deadline.signal),
+        buffer = await measurePhase(phases, 'screenshot', () =>
+          this.page.screenshot(
+            {
+              fullPage: merged.fullPage,
+              omitBackground: merged.omitBackground,
+              captureBeyondViewport: merged.captureBeyondViewport,
+              clip: merged.clip ?? undefined,
+            },
+            (dimensions, capture) =>
+              fileSystem.captureScreenshot(estimateScreenshotBufferReservation(dimensions), capture, deadline.signal),
+          ),
         );
-        if (this.touched) {
-          await this.page
-            .resetPointer()
-            .catch(error => this.debug('Pointer reset failed; remount will isolate state.', error));
-          this.touched = false;
-        }
-        await Promise.race([this.waitForDebugInput(), deadline.interruption]);
+        await measurePhase(phases, 'cleanup', async () => {
+          if (this.touched) {
+            await this.page
+              .resetPointer()
+              .catch(error => this.debug('Pointer reset failed; remount will isolate state.', error));
+            this.touched = false;
+          }
+          await Promise.race([this.waitForDebugInput(), deadline.interruption]);
+        });
         result = {
           buffer,
           succeeded: true,
@@ -375,7 +382,9 @@ export class CapturingBrowser extends PlaywrightRuntime {
       cleanupFailure = { error };
     }
     try {
-      await this.navigator?.completeCapture(variantKeyIdentifier(variantKey.keys));
+      await measurePhase(phases, 'cleanup', async () => {
+        await this.navigator?.completeCapture(variantKeyIdentifier(variantKey.keys));
+      });
     } catch (error) {
       cleanupFailure = cleanupFailure ? { error: new AggregateError([cleanupFailure.error, error]) } : { error };
     }

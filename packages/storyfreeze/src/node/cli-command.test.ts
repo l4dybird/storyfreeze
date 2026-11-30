@@ -124,6 +124,20 @@ describe(runCli, () => {
     expect(received?.logger.level).toBe('verbose');
   });
 
+  it('passes the report path only when requested', async () => {
+    const received: MainOptions[] = [];
+    const main = vi.fn(async (options: MainOptions) => {
+      received.push(options);
+      return 0;
+    });
+
+    await expect(runCli(['--silent', '--report', 'reports/run.json'], { main })).resolves.toBe(0);
+    await expect(runCli(['--silent'], { main })).resolves.toBe(0);
+
+    expect(received[0].reportPath).toBe('reports/run.json');
+    expect(received[1]).not.toHaveProperty('reportPath');
+  });
+
   it('supports the negated default-true boolean', async () => {
     let received: MainOptions | undefined;
     const main = vi.fn(async (options: MainOptions) => {

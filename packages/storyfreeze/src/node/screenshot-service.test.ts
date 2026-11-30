@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { CaptureReportRecorder } from './capture-report.js';
 import { FileSystem } from './file.js';
 import { Logger } from './logger.js';
 import { assignStories, createScreenshotService, type ScreenshotWorker } from './screenshot-service.js';
@@ -122,5 +123,69 @@ describe(createScreenshotService, () => {
     releaseSecond();
     await expect(running).rejects.toThrow('first failed');
     expect(calls.sort()).toEqual(['a', 'd']);
+  });
+  it('records every attempt outcome with worker phases and output write time', async () => {
+    const fileSystem = await output(1);
+    const outDir = roots.at(-1)!;
+    const recorder = new CaptureReportRecorder('0.0.0-test', {}, outDir);
+    const outcomes = new Map<string, number>();
+    const worker: ScreenshotWorker = {
+      screenshot: vi.fn(async (_requestId, currentStory, _variantKey, _retryCount, _logger, _console, _fs, phases) => {
+        const count = (outcomes.get(currentStory.id) ?? 0) + 1;
+        outcomes.set(currentStory.id, count);
+        phases!.story = 1;
+        if (currentStory.id === 'flaky' && count === 1) {
+          return { buffer: null, succeeded: false, variantKeysToPush: [] };
+        }
+        if (currentStory.id === 'skipped') return { buffer: null, succeeded: true, variantKeysToPush: [] };
+        phases!.screenshot = 2;
+        return { buffer: Buffer.from(currentStory.id), succeeded: true, variantKeysToPush: [] };
+      }),
+    };
+
+    await expect(
+      createScreenshotService({
+        workers: [worker],
+        stories: [story('flaky'), story('skipped')],
+        fileSystem,
+        logger: new Logger('silent'),
+        forwardConsoleLogs: false,
+        recorder,
+      }).execute(),
+    ).resolves.toBe(1);
+
+    const report = recorder.build('succeeded');
+    expect(report.summary).toEqual({ attempts: 3, captured: 1, skipped: 1, retried: 1, failed: 0 });
+    expect(report.attempts.map(item => [item.storyId, item.retryCount, item.outcome])).toEqual([
+      ['flaky', 0, 'retried'],
+      ['flaky', 1, 'captured'],
+      ['skipped', 0, 'skipped'],
+    ]);
+    const captured = report.attempts.find(item => item.outcome === 'captured')!;
+    expect(captured.output).toBe('Example/flaky.png');
+    expect(captured.phases).toMatchObject({ story: 1, screenshot: 2 });
+    expect(captured.phases.write).toBeGreaterThanOrEqual(0);
+  });
+
+  it('records the failing attempt before stopping the run', async () => {
+    const recorder = new CaptureReportRecorder('0.0.0-test', {}, 'unused');
+    const worker: ScreenshotWorker = {
+      screenshot: vi.fn(async () => {
+        throw new Error('render exploded');
+      }),
+    };
+    await expect(
+      createScreenshotService({
+        workers: [worker],
+        stories: [story('broken')],
+        fileSystem: await output(1),
+        logger: new Logger('silent'),
+        forwardConsoleLogs: false,
+        recorder,
+      }).execute(),
+    ).rejects.toThrow('render exploded');
+    expect(recorder.build('failed').attempts).toMatchObject([
+      { storyId: 'broken', outcome: 'failed', error: 'render exploded' },
+    ]);
   });
 });

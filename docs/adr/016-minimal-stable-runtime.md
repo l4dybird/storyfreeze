@@ -1,6 +1,6 @@
 # ADR-016: Minimal stable runtime and release evidence
 
-- Status: Accepted; representative performance gate pending
+- Status: Accepted; amended 2026-11-30 (see Amendments)
 - Date: 2026-07-20
 - Applies to: StoryFreeze 0.2 stable contract
 - Supersedes: ADR-009 through ADR-015
@@ -39,8 +39,8 @@ The runtime preserves the public package exports and `ScreenshotOptions`,
 including variants, viewport globals, interactions, waits, deprecated
 `waitImages`, and the public reset callback. It also preserves output paths,
 atomic writes, path containment and collision checks, the 64 MiB screenshot
-buffer limit, retry and fail-stop behavior, sandboxed browser defaults, and
-explicit launch options.
+buffer limit, retry and fail-stop behavior, and explicit launch options. The
+Chromium sandbox default is described under Amendments.
 
 Worker boot receives the process abort signal. Abort starts idempotent cleanup
 immediately and all boot/close operations are drained before Storybook is
@@ -236,6 +236,29 @@ The Phase 6M candidate measurement is pending. PR-632 remains Draft until the
 Azure artifact contains five valid alternating pairs for both comparisons and
 passes every gate above. The resulting exact p50/p95, CPU, and RSS values must be
 added to this section before the PR becomes Ready.
+
+## Amendments
+
+### 2026-11-30
+
+- **Chromium sandbox default.** 0.2.0-rc.4 disabled the Chromium sandbox by
+  default so zero-configuration startup works in root-run CI containers. This
+  ADR previously listed sandboxed browser defaults. The shipped default is
+  `{"chromiumSandbox":false}`; users capturing a hosted or untrusted Storybook
+  must enable the sandbox explicitly with `--browser-launch-options`.
+- **Release evidence.** 0.2.0 was published on 2026-07-20. The Phase 6M Azure
+  values described in Latest measurements were not added to this repository
+  before that release, so the repository does not record the outcome of that
+  gate.
+- **0.3.0 scheduling and output.** Worker lanes and multi-machine shards are
+  balanced by static cost hints, with `--shard-strategy round-robin` retaining
+  the 0.2 shard assignment. PNG writes run in the background with the same
+  bounded, atomic, fail-stop output contract. These change neither the single
+  runtime path nor the configurable surface described above, apart from the
+  shard strategy option and the opt-in `--report` capture report.
+- **Benchmark tooling.** Consistent with this ADR, the local A/B harness used to
+  measure 0.3.0 is not part of the product branch. It is preserved on the
+  `bench/local-ab-harness` branch.
 
 ## Consequences
 

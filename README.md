@@ -13,8 +13,9 @@ package and CLI use the `storyfreeze` name and require Node.js 22 or newer.
 [storybook]: https://github.com/storybooks/storybook
 [playwright]: https://playwright.dev/
 
-The base package was created to support v9 of storybook with [storycap](https://github.com/reg-viz/storycap).
-Special thanks to the author of the [storycap](https://github.com/reg-viz/storycap).
+Storycapture, the base of StoryFreeze, was created to bring Storybook 9 support to
+[storycap](https://github.com/reg-viz/storycap). Special thanks to the authors of
+storycap.
 
 [![npm](https://img.shields.io/npm/v/storyfreeze.svg?style=flat-square)](https://www.npmjs.com/package/storyfreeze)
 
@@ -104,10 +105,12 @@ The static server must preserve the query string on `iframe.html`. If you use
 StoryFreeze stops before capturing when a redirect removes the story or request
 query parameters.
 
-StoryFreeze can also crawl an already hosted Storybook:
+StoryFreeze can also crawl an already hosted Storybook 10 build, as long as it
+was built with the StoryFreeze addon. Enable the Chromium sandbox for hosted
+Storybooks (see [Chromium version](#chromium-version)):
 
 ```sh
-$ storyfreeze https://next--storybookjs.netlify.app/vue-kitchen-sink/
+$ storyfreeze --browser-launch-options '{"chromiumSandbox":true}' https://storybook.example.com
 ```
 
 ### Setup Storybook
@@ -754,7 +757,17 @@ same preview protocol but are not separate release-gate fixtures.
 
 ## How it works
 
-StoryFreeze accesses the launched page using [Playwright][playwright]. It supports process, context, hybrid, and statically selected auto worker topologies.
+StoryFreeze reads the Storybook `index.json`, filters and shards the stories, and
+assigns them to up to `--parallel` workers, balancing estimated capture cost and
+keeping stories with the same viewport profile together.
+
+Each worker drives one [Playwright][playwright] Chromium process with one
+persistent Storybook Preview page. The StoryFreeze addon switches stories through
+Storybook's Preview protocol, reports when a story is ready, and remounts the
+story for every variant. PNGs are written atomically in the background while the
+worker moves on to the next story. A worker recreates its browser context after
+128 captures, after a fault, or when a variant crosses a mobile, touch, or
+device-pixel-ratio boundary. There is no runtime mode or topology to configure.
 
 ## Contributing
 

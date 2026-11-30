@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { PNG } = require('pngjs');
 const { resolvePnpmCommand } = require('./pnpm-command.js');
 
 const fixtureDir = path.resolve(process.cwd(), process.argv[2] || '.');
@@ -196,6 +198,45 @@ function assertScreenshots(directoryName, expectedPaths) {
   }
 }
 
+function decodedRgbaHash(file) {
+  const png = PNG.sync.read(fs.readFileSync(file));
+  return `${png.width}x${png.height}:${crypto.createHash('sha256').update(png.data).digest('hex')}`;
+}
+
+/**
+ * Persistent Preview pages, context reuse, and background writes must not let
+ * one story's state leak into another capture. The reference run gives each
+ * story its own worker page; every other run captures the same stories after
+ * different neighbors, so every shared PNG must decode to identical pixels.
+ */
+function assertVisualParity(referenceDirectory, comparedDirectories) {
+  const referenceDir = path.join(fixtureDir, referenceDirectory);
+  const reference = new Map(
+    findScreenshots(referenceDirectory).map(file => [
+      path.relative(referenceDir, file).replaceAll('\\', '/'),
+      decodedRgbaHash(file),
+    ]),
+  );
+  const mismatches = [];
+  let compared = 0;
+  for (const directoryName of comparedDirectories) {
+    const screenshotDir = path.join(fixtureDir, directoryName);
+    for (const file of findScreenshots(directoryName)) {
+      const relativePath = path.relative(screenshotDir, file).replaceAll('\\', '/');
+      const expected = reference.get(relativePath);
+      if (!expected) throw new Error(`${directoryName}/${relativePath} has no ${referenceDirectory} reference.`);
+      compared += 1;
+      if (decodedRgbaHash(file) !== expected) mismatches.push(`${directoryName}/${relativePath}`);
+    }
+  }
+  if (mismatches.length > 0) {
+    throw new Error(
+      `Captures differ from the isolated ${referenceDirectory} reference, which suggests state leaking between stories: ${mismatches.join(', ')}.`,
+    );
+  }
+  console.log(`Verified decoded RGBA parity for ${compared} PNGs against ${referenceDirectory}.`);
+}
+
 function validateCapture({ script, directoryName, expectedPaths, extraFragments = [] }, capture) {
   if (capture.status !== 0) {
     throw new Error(`${script} must complete successfully.`);
@@ -382,13 +423,27 @@ async function main() {
         expectedPaths: retryScreenshotPaths,
         extraFragments: ['Found 1 stories.', 'Retry to screenshot this story after this sequence.'],
       },
+      {
+        // One worker captures every story on one persistent Preview page.
+        script: 'storyfreeze:reuse-static',
+        directoryName: '__screenshots__/reuse-static',
+        expectedPaths: managedScreenshotPaths,
+        extraFragments: ['Found 3 stories.', 'Started 1 persistent capture workers.'],
+      },
+    ]);
+    assertVisualParity('__screenshots__/managed-static', [
+      '__screenshots__/reuse-static',
+      '__screenshots__/filter-static',
+      '__screenshots__/shard-static',
+      '__screenshots__/shard-cost-static',
+      '__screenshots__/retry-static',
     ]);
   } finally {
     await stopServer(managedPreview);
   }
 
   console.log(
-    'Verified Storybook 10 managed static build reuse, filtering, sharding, retry, and packaged CLI execution.',
+    'Verified Storybook 10 managed static build reuse, filtering, sharding, retry, cross-run visual parity, and packaged CLI execution.',
   );
 }
 

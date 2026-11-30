@@ -1,5 +1,18 @@
 # storyfreeze
 
+## 0.3.0
+
+### Minor Changes
+
+- a5fa4f9: Generate viewport-profile hints from `parameters.screenshot.viewport` and `parameters.screenshot.viewports` so workers can keep matching emulation settings together. Balance intact viewport-profile groups across worker lanes by estimated capture cost, and balance multi-machine shards with versioned static cost hints by default. Add `--shard-strategy round-robin` for the legacy 0.2 shard assignment.
+- eee7731: Add `--report <path>` to write a JSON capture report with run stage durations, per-worker load, and per-attempt outcomes and phase timings. The report is also written for failed or interrupted runs.
+
+### Patch Changes
+
+- a5fa4f9: Pipeline capture with bounded asynchronous atomic PNG writes while preserving output safety and fail-stop behavior.
+- a5fa4f9: Avoid redundant touch-emulation protocol commands while preserving Playwright's viewport bookkeeping and the observable Chromium emulation state.
+- a5fa4f9: Wake capture workers from Preview readiness notifications while retaining the validated state protocol and polling fallback.
+
 ## 0.2.0
 
 ### Minor Changes

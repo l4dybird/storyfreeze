@@ -39,4 +39,6 @@ export interface MainOptions extends PlaywrightRuntimeOptions {
   chromiumPath: string;
   launchOptions: BrowserLaunchOptions;
   logger: Logger;
+  /** Write a JSON capture report to this path after the run. */
+  reportPath?: string;
 }

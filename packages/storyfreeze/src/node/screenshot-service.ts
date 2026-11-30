@@ -1,4 +1,9 @@
-import { time } from './async-utils.js';
+import {
+  roundMs,
+  type CaptureAttemptOutcome,
+  type CapturePhaseTimings,
+  type CaptureReportRecorder,
+} from './capture-report.js';
 import type { FileSystem } from './file.js';
 import type { Logger } from './logger.js';
 import type { Story } from './story.js';
@@ -147,6 +152,7 @@ export interface ScreenshotWorker {
     logger: Logger,
     forwardConsoleLogs: boolean,
     fileSystem: FileSystem,
+    phases?: CapturePhaseTimings,
   ): Promise<{
     buffer: Buffer | null;
     succeeded: boolean;
@@ -161,6 +167,7 @@ export type ScreenshotServiceOptions = {
   fileSystem: FileSystem;
   stories: Story[];
   forwardConsoleLogs: boolean;
+  recorder?: CaptureReportRecorder;
 };
 
 /** Create the single deterministic capture queue used by the production runtime. */
@@ -170,6 +177,7 @@ export function createScreenshotService({
   stories,
   workers,
   forwardConsoleLogs,
+  recorder,
 }: ScreenshotServiceOptions): ScreenshotService {
   if (workers.length === 0) throw new Error('No screenshot workers are available.');
   const queue = new CaptureQueue(assignStories(stories, workers.length));
@@ -188,19 +196,35 @@ export function createScreenshotService({
             continue;
           }
 
+          const phases: CapturePhaseTimings = {};
+          const startedAt = performance.now();
+          const record = (outcome: CaptureAttemptOutcome, extra: { outputPath?: string; error?: unknown } = {}) =>
+            recorder?.recordAttempt({
+              story: request.story,
+              variantKey: request.variantKey,
+              workerId,
+              retryCount: request.retryCount,
+              outcome,
+              startedAt,
+              finishedAt: performance.now(),
+              phases,
+              ...extra,
+            });
+
           try {
-            const [result, durationMs] = await time(
-              worker.screenshot(
-                request.requestId,
-                request.story,
-                request.variantKey,
-                request.retryCount,
-                logger,
-                forwardConsoleLogs,
-                fileSystem,
-              ),
+            const result = await worker.screenshot(
+              request.requestId,
+              request.story,
+              request.variantKey,
+              request.retryCount,
+              logger,
+              forwardConsoleLogs,
+              fileSystem,
+              phases,
             );
+            const durationMs = Math.round(performance.now() - startedAt);
             if (!result.succeeded) {
+              record('retried');
               queue.retry(workerId, request);
               continue;
             }
@@ -211,6 +235,7 @@ export function createScreenshotService({
                   ? [result.defaultVariantSuffix]
                   : request.variantKey.keys;
               const logicalId = JSON.stringify({ storyId: request.story.id, variantKey: request.variantKey });
+              const writeStartedAt = performance.now();
               const outputPath = await fileSystem.saveScreenshot(
                 request.story.kind,
                 request.story.story,
@@ -218,12 +243,17 @@ export function createScreenshotService({
                 result.buffer,
                 logicalId,
               );
+              phases.write = roundMs(performance.now() - writeStartedAt);
               logger.log(`Screenshot stored: ${logger.color.magenta(outputPath)} in ${durationMs} msec.`);
               captured += 1;
+              record('captured', { outputPath });
+            } else {
+              record('skipped');
             }
             queue.enqueueVariants(workerId, request.story, result.variantKeysToPush);
             queue.complete();
           } catch (error) {
+            record('failed', { error });
             queue.complete();
             if (!firstFailure) firstFailure = { error };
             queue.stop();

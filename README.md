@@ -44,6 +44,7 @@ It is primarily responsible for image generation necessary for Visual Testing su
   - [Variants composition](#variants-composition)
   - [Persistent Preview capture sessions](#persistent-preview-capture-sessions)
   - [Parallelisation across multiple computers](#parallelisation-across-multiple-computers)
+- [Capture reports](#capture-reports)
 - [Tips](#tips)
   - [Run with Docker](#run-with-docker)
   - [Full control the screenshot timing](#full-control-the-screenshot-timing)
@@ -381,6 +382,7 @@ OPTIONS:
   -C, --chromium-channel [chromium-channel]                    Channel to search local Chromium. (default: *, choices: canary | stable | *)
   --chromium-path <chromium-path>                              Executable Chromium path. (default: )
   --browser-launch-options <browser-launch-options>            JSON string of browser launch options. (default: {"chromiumSandbox":false})
+  --report <report>                                            Write a JSON report with per-capture timings to this path.
 
 EXAMPLES:
   storyfreeze http://localhost:9009
@@ -515,6 +517,65 @@ The `shard` argument is a string of the format: `<shardNumber>/<totalShards>`. `
 For example, a run with `--shard 1/1` would be considered the default behaviour on a single computer. Two computers each running `--shard 1/2` and `--shard 2/2` respectively would split the stories across two computers.
 
 Stories are distributed across shards in a round robin fashion when ordered by their ID. If a series of stories 'close together' are slower to screenshot than others, they should be distributed evenly.
+
+## Capture reports
+
+Use `--report <path>` to write a JSON report after the run. It shows where
+capture time goes, which stories are slow or retried, and how evenly the work
+was spread across workers and shards.
+
+```sh
+$ npx storyfreeze --report storyfreeze-report.json http://localhost:9001
+```
+
+The report is written even when the run fails or is interrupted, with `status`
+set to `failed` or `interrupted`. If the report cannot be written after an
+otherwise successful run, the command fails so CI does not silently lose it.
+The file is written atomically.
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "tool": { "name": "storyfreeze", "version": "0.2.0" },
+  "status": "succeeded", // or "failed" / "interrupted", with "error"
+  "options": { "parallel": 4, "shard": "1/1" /* ... */ },
+  "environment": { "node": "v22.18.0", "platform": "linux", "cpus": 4, "chromium": "/path/to/chrome" },
+  "durations": { "totalMs": 3741.4, "connectMs": 9.7, "indexMs": 13.7, "bootMs": 422.7, "captureMs": 3162.4, "disposeMs": 131.7 },
+  "stories": { "indexed": 3, "matched": 2, "assigned": 2 },
+  "summary": { "attempts": 9, "captured": 9, "skipped": 0, "retried": 0, "failed": 0 },
+  "workers": [{ "id": 0, "attempts": 5, "captured": 5, "busyMs": 3156.3 }],
+  "attempts": [
+    {
+      "storyId": "button--primary",
+      "title": "Button",
+      "name": "Primary",
+      "variant": ["SMALL"],
+      "workerId": 0,
+      "retryCount": 0,
+      "outcome": "captured", // "skipped", "retried", or "failed"
+      "startMs": 431.2,
+      "durationMs": 651.3,
+      "phases": { "story": 118, "viewport": 456.4, "visualCommit": 2.2, "screenshot": 71.4, "write": 2.2 },
+      "output": "Button/Primary_SMALL.png"
+    }
+  ]
+}
+```
+
+Every retry is a separate attempt. Times are milliseconds. `output` is relative
+to `--out-dir`. Attempt phases are:
+
+| Phase            | Time spent                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| `contextRecycle` | Recreating the browser context after 128 captures                                    |
+| `story`          | Selecting the story and waiting for Storybook render, `play`, `delay`, and `waitFor` |
+| `viewport`       | Resizing, or recreating the context when a mobile, touch, or DPR boundary is crossed |
+| `interactions`   | `hover`, `focus`, and `click`                                                        |
+| `resources`      | Waiting for requested assets                                                         |
+| `visualCommit`   | Waiting for fonts, images, decoding, and painted frames                              |
+| `screenshot`     | Chromium screenshot, including waiting for output buffer budget                      |
+| `cleanup`        | Pointer reset and Preview protocol completion                                        |
+| `write`          | Atomic PNG write                                                                     |
 
 ## Tips
 

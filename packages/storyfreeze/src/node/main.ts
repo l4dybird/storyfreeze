@@ -9,6 +9,8 @@ import { shardStories } from './shard-utilities.js';
 import { ManagedStorybookConnection } from './managed-storybook-connection.js';
 import { StorybookStoryIndexProvider, type StoryDescriptor } from './story-index-provider.js';
 import { raceAgainstTimeout } from './async-utils.js';
+import { CaptureReportRecorder, writeCaptureReport, type CaptureRunStatus } from './capture-report.js';
+import { packageVersion } from './package-version.js';
 
 const workerCloseTimeoutMs = 5_000;
 
@@ -126,6 +128,24 @@ export async function disposeRuntimeResources(
   if (connection) await closeSafely('Storybook connection', () => connection.disconnect());
 }
 
+function reportedOptions(options: MainOptions): Record<string, unknown> {
+  return {
+    storybookUrl: options.serverOptions.storybookUrl,
+    outDir: options.outDir,
+    flat: options.flat,
+    include: options.include,
+    exclude: options.exclude,
+    parallel: options.parallel,
+    shard: `${options.shard.shardNumber}/${options.shard.totalShards}`,
+    viewports: options.viewports,
+    delay: options.delay,
+    captureTimeout: options.captureTimeout,
+    captureMaxRetryCount: options.captureMaxRetryCount,
+    disableCssAnimation: options.disableCssAnimation,
+    disableWaitAssets: options.disableWaitAssets,
+  };
+}
+
 /** Run StoryFreeze against an externally hosted Storybook 10 static build. */
 export async function main(mainOptions: MainOptions, overrides: Partial<MainDependencies> = {}) {
   const startedAt = performance.now();
@@ -133,64 +153,107 @@ export async function main(mainOptions: MainOptions, overrides: Partial<MainDepe
   const logger = mainOptions.logger;
   const fileSystem = new FileSystem(mainOptions);
   const operationTimeoutMs = Math.max(60_000, mainOptions.captureTimeout * 2);
-  let connection: ManagedStorybookConnection | undefined;
-  let workers: CaptureWorker[] = [];
+  const recorder = mainOptions.reportPath
+    ? new CaptureReportRecorder(packageVersion, reportedOptions(mainOptions), mainOptions.outDir)
+    : undefined;
+  const stage = <T>(name: Parameters<CaptureReportRecorder['stage']>[0], operation: () => Promise<T>) =>
+    recorder ? recorder.stage(name, operation) : operation();
+  const run = async (): Promise<number> => {
+    let connection: ManagedStorybookConnection | undefined;
+    let workers: CaptureWorker[] = [];
 
+    try {
+      connection = new ManagedStorybookConnection(mainOptions.serverOptions, logger);
+      const storyIndexProvider = new StorybookStoryIndexProvider();
+      await stage('connect', () => connection!.connect(mainOptions.signal));
+      const allStories = await stage('index', () =>
+        storyIndexProvider.load(new URL(connection!.url), mainOptions.signal, operationTimeoutMs),
+      );
+      throwIfAborted(mainOptions.signal);
+
+      const stories = filterStories(allStories, mainOptions.include, mainOptions.exclude);
+      recorder?.setStoryCounts({ indexed: allStories.length, matched: stories.length });
+      if (stories.length === 0) {
+        logger.warn('There is no matched story. Check your include/exclude options.');
+        return 0;
+      }
+      const shardedStories = shardStories(
+        stories.map(toStory),
+        mainOptions.shard.shardNumber,
+        mainOptions.shard.totalShards,
+      );
+      recorder?.setStoryCounts({ assigned: shardedStories.length });
+      if (shardedStories.length === 0) {
+        logger.log('This shard has no stories to screenshot.');
+        return 0;
+      }
+
+      if (mainOptions.shard.totalShards === 1) {
+        logger.log(`Found ${logger.color.green(String(stories.length))} stories.`);
+      } else {
+        logger.log(
+          `Found ${logger.color.green(String(stories.length))} stories. ${logger.color.green(String(shardedStories.length))} are being processed by shard ${mainOptions.shard.shardNumber}/${mainOptions.shard.totalShards}.`,
+        );
+      }
+
+      const workerCount = Math.min(Math.max(1, mainOptions.parallel), shardedStories.length);
+      workers = Array.from({ length: workerCount }, (_, workerId) =>
+        dependencies.createCaptureWorker(connection!, mainOptions, workerId),
+      );
+      await stage('boot', () => bootCaptureWorkers(workers, mainOptions.signal));
+      logger.log('Executable Chromium path:', logger.color.magenta(workers[0].executablePath));
+      recorder?.setChromium(workers[0].executablePath);
+      logger.debug(`Started ${workers.length} persistent capture workers.`);
+
+      const captured = await stage('capture', () =>
+        createScreenshotService({
+          workers,
+          stories: shardedStories,
+          fileSystem,
+          logger,
+          forwardConsoleLogs: mainOptions.forwardConsoleLogs,
+          recorder,
+        }).execute(),
+      );
+      logger.log(`Captured ${captured} PNGs in ${Math.round(performance.now() - startedAt)} msec.`);
+      return captured;
+    } catch (error) {
+      const failure =
+        error instanceof ChromiumNotFoundError
+          ? new Error(
+              'Chromium is not installed. Execute "npx playwright-core@1.61.1 install chromium" or set "--chromium-path" or "--chromium-channel".',
+            )
+          : error;
+      throw failure;
+    } finally {
+      await stage('dispose', () => disposeRuntimeResources(workers, connection, logger));
+    }
+  };
+
+  let outcome: { ok: true; captured: number } | { ok: false; error: unknown };
   try {
-    connection = new ManagedStorybookConnection(mainOptions.serverOptions, logger);
-    const storyIndexProvider = new StorybookStoryIndexProvider();
-    await connection.connect(mainOptions.signal);
-    const allStories = await storyIndexProvider.load(new URL(connection.url), mainOptions.signal, operationTimeoutMs);
-    throwIfAborted(mainOptions.signal);
-
-    const stories = filterStories(allStories, mainOptions.include, mainOptions.exclude);
-    if (stories.length === 0) {
-      logger.warn('There is no matched story. Check your include/exclude options.');
-      return 0;
-    }
-    const shardedStories = shardStories(
-      stories.map(toStory),
-      mainOptions.shard.shardNumber,
-      mainOptions.shard.totalShards,
-    );
-    if (shardedStories.length === 0) {
-      logger.log('This shard has no stories to screenshot.');
-      return 0;
-    }
-
-    if (mainOptions.shard.totalShards === 1) {
-      logger.log(`Found ${logger.color.green(String(stories.length))} stories.`);
-    } else {
-      logger.log(
-        `Found ${logger.color.green(String(stories.length))} stories. ${logger.color.green(String(shardedStories.length))} are being processed by shard ${mainOptions.shard.shardNumber}/${mainOptions.shard.totalShards}.`,
-      );
-    }
-
-    const workerCount = Math.min(Math.max(1, mainOptions.parallel), shardedStories.length);
-    workers = Array.from({ length: workerCount }, (_, workerId) =>
-      dependencies.createCaptureWorker(connection!, mainOptions, workerId),
-    );
-    await bootCaptureWorkers(workers, mainOptions.signal);
-    logger.log('Executable Chromium path:', logger.color.magenta(workers[0].executablePath));
-    logger.debug(`Started ${workers.length} persistent capture workers.`);
-
-    const captured = await createScreenshotService({
-      workers,
-      stories: shardedStories,
-      fileSystem,
-      logger,
-      forwardConsoleLogs: mainOptions.forwardConsoleLogs,
-    }).execute();
-    logger.log(`Captured ${captured} PNGs in ${Math.round(performance.now() - startedAt)} msec.`);
-    return captured;
+    outcome = { ok: true, captured: await run() };
   } catch (error) {
-    if (error instanceof ChromiumNotFoundError) {
-      throw new Error(
-        'Chromium is not installed. Execute "npx playwright-core@1.61.1 install chromium" or set "--chromium-path" or "--chromium-channel".',
-      );
-    }
-    throw error;
-  } finally {
-    await disposeRuntimeResources(workers, connection, logger);
+    outcome = { ok: false, error };
   }
+
+  if (recorder && mainOptions.reportPath) {
+    const status: CaptureRunStatus = outcome.ok ? 'succeeded' : mainOptions.signal?.aborted ? 'interrupted' : 'failed';
+    try {
+      const written = await writeCaptureReport(
+        mainOptions.reportPath,
+        recorder.build(status, outcome.ok ? undefined : outcome.error),
+      );
+      logger.log('Capture report stored:', logger.color.magenta(written));
+    } catch (error) {
+      // A requested report is part of a successful run, but never mask a capture failure with it.
+      if (outcome.ok) {
+        throw new Error(`Failed to write the capture report: ${(error as Error).message}`, { cause: error });
+      }
+      logger.error('Failed to write the capture report.', error);
+    }
+  }
+
+  if (!outcome.ok) throw outcome.error;
+  return outcome.captured;
 }

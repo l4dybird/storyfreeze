@@ -19,7 +19,7 @@ function options(): MainOptions {
     disableWaitAssets: false,
     forwardConsoleLogs: false,
     parallel: 4,
-    shard: { shardNumber: 1, totalShards: 1 },
+    shard: { shardNumber: 1, totalShards: 1, strategy: 'cost' },
     chromiumChannel: '*',
     chromiumPath: '',
     launchOptions: { headless: true },

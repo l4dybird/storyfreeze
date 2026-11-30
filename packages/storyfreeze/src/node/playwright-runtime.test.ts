@@ -12,7 +12,7 @@ vi.mock('playwright-core', () => ({
 
 function runtimeFixture() {
   let connected = true;
-  const cdp = { send: vi.fn(async () => ({})) };
+  const cdp = { send: vi.fn(async (_method: string, _params?: unknown) => ({})) };
   const page = {
     exposeFunction: vi.fn(async () => {}),
     isClosed: vi.fn(() => false),

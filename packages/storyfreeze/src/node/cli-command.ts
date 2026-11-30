@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import {
   cli as gunshiCli,
   define,
@@ -14,12 +13,9 @@ import type { BrowserLaunchOptions } from './playwright-runtime.js';
 import type { ChromeChannel } from './chromium-resolver.js';
 import { Logger } from './logger.js';
 import { main } from './main.js';
+import { packageVersion } from './package-version.js';
 import { parseShardOptions } from './shard-utilities.js';
 import { shardStrategies, type MainOptions, type ShardStrategy } from './types.js';
-
-const packageVersion = (
-  JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
-).version;
 
 const defaultBrowserLaunchOptions = '{"chromiumSandbox":false}';
 const chromiumChannels = ['canary', 'stable', '*'] as const;
@@ -83,6 +79,10 @@ const storyfreezeCommandArgs = {
     type: 'string',
     description: `JSON string of browser launch options. (default: ${defaultBrowserLaunchOptions})`,
   },
+  report: {
+    type: 'string',
+    description: 'Write a JSON report with per-capture timings to this path.',
+  },
 } as const;
 
 export interface StoryfreezeCliValues {
@@ -106,6 +106,7 @@ export interface StoryfreezeCliValues {
   chromiumChannel: ChromeChannel;
   chromiumPath: string;
   browserLaunchOptions?: string;
+  report?: string;
 }
 
 export interface SignalHost {
@@ -206,6 +207,7 @@ function toMainOptions(
       ...parsedLaunchOptions,
     },
     logger,
+    ...(values.report ? { reportPath: values.report } : {}),
   };
 }
 

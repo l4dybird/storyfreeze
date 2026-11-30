@@ -106,7 +106,7 @@ export class CaptureReportRecorder {
   private readonly startedAtWall = new Date();
   private readonly startedAt = performance.now();
   private readonly stages: Partial<Record<CaptureRunStage, number>> = {};
-  private readonly attempts: CaptureAttemptRecord[] = [];
+  private readonly attempts: Array<{ order: number; record: CaptureAttemptRecord }> = [];
   private readonly storyCounts: CaptureReport['stories'] = {};
   private chromium?: string;
 
@@ -149,8 +149,10 @@ export class CaptureReportRecorder {
     phases: CapturePhaseTimings;
     outputPath?: string;
     error?: unknown;
+    /** Start order of the attempt. Asynchronous writes can record attempts out of order. */
+    sequence?: number;
   }) {
-    this.attempts.push({
+    const record: CaptureAttemptRecord = {
       storyId: attempt.story.id,
       title: attempt.story.kind,
       name: attempt.story.story,
@@ -165,11 +167,12 @@ export class CaptureReportRecorder {
         ? { output: path.relative(path.resolve(this.outDir), attempt.outputPath).split(path.sep).join('/') }
         : {}),
       ...(attempt.error === undefined ? {} : { error: errorMessage(attempt.error) }),
-    });
+    };
+    this.attempts.push({ order: attempt.sequence ?? attempt.startedAt, record });
   }
 
   build(status: CaptureRunStatus, error?: unknown): CaptureReport {
-    const attempts = [...this.attempts].sort((left, right) => left.startMs - right.startMs);
+    const attempts = [...this.attempts].sort((left, right) => left.order - right.order).map(({ record }) => record);
     const count = (outcome: CaptureAttemptOutcome) => attempts.filter(item => item.outcome === outcome).length;
     const workers = new Map<number, CaptureReport['workers'][number]>();
     for (const item of attempts) {

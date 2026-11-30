@@ -377,6 +377,7 @@ OPTIONS:
   --verbose                                                    Enable verbose StoryFreeze output. (default: false)
   --forward-console-logs                                       Forward in-page console logs to the user's console. (default: false)
   --shard [shard]                                              The sharding options for this run. In the format <shardNumber>/<totalShards>. <shardNumber> is a number between 1 and <totalShards>. <totalShards> is the total number of computers working. (default: 1/1)
+  --shard-strategy [shard-strategy]                            How to split stories across shards. "cost" balances estimated capture work; "round-robin" splits by sorted index. (default: cost, choices: cost | round-robin)
   --capture-timeout [capture-timeout]                          Timeout [msec] for capturing a story. (default: 5000)
   --capture-max-retry-count [capture-max-retry-count]          Number of times to retry capture. (default: 3)
   -C, --chromium-channel [chromium-channel]                    Channel to search local Chromium. (default: *, choices: canary | stable | *)
@@ -563,7 +564,9 @@ The file is written atomically.
 ```
 
 Every retry is a separate attempt. Times are milliseconds. `output` is relative
-to `--out-dir`. Attempt phases are:
+to `--out-dir`. `durationMs` and worker `busyMs` are the worker's own time: PNG
+writes run in the background, so `write` is reported separately and a capture is
+recorded once its PNG has landed. Attempt phases are:
 
 | Phase            | Time spent                                                                           |
 | ---------------- | ------------------------------------------------------------------------------------ |
@@ -575,7 +578,7 @@ to `--out-dir`. Attempt phases are:
 | `visualCommit`   | Waiting for fonts, images, decoding, and painted frames                              |
 | `screenshot`     | Chromium screenshot, including waiting for output buffer budget                      |
 | `cleanup`        | Pointer reset and Preview protocol completion                                        |
-| `write`          | Atomic PNG write                                                                     |
+| `write`          | Background atomic PNG write, from start until the file lands                         |
 
 ## Tips
 

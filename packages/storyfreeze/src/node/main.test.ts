@@ -134,7 +134,7 @@ describe('main capture report', () => {
       delay: 0,
       viewports: ['800x600'],
       parallel: 2,
-      shard: { shardNumber: 1, totalShards: 1 },
+      shard: { shardNumber: 1, totalShards: 1, strategy: 'cost' },
       captureTimeout: 5_000,
       captureMaxRetryCount: 1,
       disableCssAnimation: true,

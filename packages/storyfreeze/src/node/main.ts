@@ -90,6 +90,7 @@ function toStory(descriptor: StoryDescriptor): Story {
     story: descriptor.name,
     version: 'v5',
     ...(descriptor.viewportProfileHint ? { viewportProfileHint: descriptor.viewportProfileHint } : {}),
+    ...(descriptor.estimatedCostMs === undefined ? {} : { estimatedCostMs: descriptor.estimatedCostMs }),
   };
 }
 
@@ -137,6 +138,7 @@ function reportedOptions(options: MainOptions): Record<string, unknown> {
     exclude: options.exclude,
     parallel: options.parallel,
     shard: `${options.shard.shardNumber}/${options.shard.totalShards}`,
+    shardStrategy: options.shard.strategy,
     viewports: options.viewports,
     delay: options.delay,
     captureTimeout: options.captureTimeout,
@@ -181,6 +183,7 @@ export async function main(mainOptions: MainOptions, overrides: Partial<MainDepe
         stories.map(toStory),
         mainOptions.shard.shardNumber,
         mainOptions.shard.totalShards,
+        mainOptions.shard.strategy,
       );
       recorder?.setStoryCounts({ assigned: shardedStories.length });
       if (shardedStories.length === 0) {

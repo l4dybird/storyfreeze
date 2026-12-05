@@ -10,7 +10,7 @@ import { ManagedStorybookConnection } from './managed-storybook-connection.js';
 import { StorybookStoryIndexProvider, type StoryDescriptor } from './story-index-provider.js';
 import { raceAgainstTimeout } from './async-utils.js';
 import { CaptureReportRecorder, writeCaptureReport, type CaptureRunStatus } from './capture-report.js';
-import { packageVersion } from './package-version.js';
+import { packageVersion, playwrightCoreVersion } from './package-version.js';
 
 const workerCloseTimeoutMs = 5_000;
 
@@ -224,7 +224,7 @@ export async function main(mainOptions: MainOptions, overrides: Partial<MainDepe
       const failure =
         error instanceof ChromiumNotFoundError
           ? new Error(
-              'Chromium is not installed. Execute "npx playwright-core@1.61.1 install chromium" or set "--chromium-path" or "--chromium-channel".',
+              `Chromium is not installed. Execute "npx playwright-core@${playwrightCoreVersion} install chromium" or set "--chromium-path" or "--chromium-channel".`,
             )
           : error;
       throw failure;

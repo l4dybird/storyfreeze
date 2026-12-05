@@ -6,7 +6,7 @@ line and is installed as part of the repository's pnpm workspace.
 The default `.storybook` config represents the supported managed mode. The E2E
 harness deploys the fixture to a temporary directory, installs the locally
 packed StoryFreeze tarball there, and exercises it with
-`pnpm run test:storybook10-e2e`.
+`pnpm run test:e2e`.
 
 The E2E gate builds the managed static Storybook once, then reuses that build for
 the main, filtering, sharding, and retry captures. It verifies render/play and

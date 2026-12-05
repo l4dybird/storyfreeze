@@ -18,7 +18,7 @@
     "storyfreeze:reuse-static": "storyfreeze --verbose --parallel 1 --out-dir __screenshots__/reuse-static --capture-timeout 10000 http://127.0.0.1:9013",
     "storyfreeze:retry-static": "storyfreeze --verbose --parallel 1 --out-dir __screenshots__/retry-static --include \"Compatibility/Fixture/Retry\" --capture-timeout 3000 --capture-max-retry-count 1 http://127.0.0.1:9013",
     "typecheck:preview": "tsc --allowJs --checkJs --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --skipLibCheck .storybook/preview.js",
-    "test:storybook10-e2e": "pnpm run typecheck:preview && node ../../scripts/e2e-prestorybook.js ."
+    "test:e2e": "pnpm run typecheck:preview && node ../../scripts/e2e-prestorybook.js ."
   },
   "dependencies": {
     "@fontsource/noto-sans": "5.2.6",

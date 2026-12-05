@@ -5,7 +5,7 @@ set -euo pipefail
 function run() {
   local fixture=$1
   echo "Start $fixture"
-  pnpm --dir "$fixture" run test:storybook10-e2e
+  pnpm --dir "$fixture" run test:e2e
   echo "Success $fixture"
   echo ""
 }

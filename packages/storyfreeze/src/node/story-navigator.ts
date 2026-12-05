@@ -1,6 +1,7 @@
 import { raceAgainstTimeout, sleep } from './async-utils.js';
 import type { PlaywrightCapturePage } from './playwright-runtime.js';
 import {
+  PreviewAddonNotLoadedError,
   PreviewAddonVersionMismatchError,
   PreviewProtocolVersionError,
   PreviewReadyTimeoutError,
@@ -59,11 +60,27 @@ function assertPreviewUrl(page: NavigationPage, expectedUrl: URL, expected: Expe
   }
 }
 
-async function readPreviewState(page: NavigationPage): Promise<unknown> {
-  return page.evaluate(
-    globalName => (window as unknown as Record<string, unknown>)[globalName],
-    STORYFREEZE_PREVIEW_STATE_GLOBAL,
-  );
+type PreviewSnapshot = { state: unknown; storybookInitialized: boolean };
+
+/**
+ * Reads the StoryFreeze state together with whether Storybook has finished
+ * loading its project annotations. The StoryFreeze annotations publish their
+ * state while those annotations load, so an initialized Storybook without the
+ * state means the annotations are missing from the build.
+ */
+async function readPreviewSnapshot(page: NavigationPage): Promise<PreviewSnapshot> {
+  return page.evaluate(globalName => {
+    const win = window as unknown as Record<string, unknown>;
+    const preview = win.__STORYBOOK_PREVIEW__ as
+      | { storyStoreValue?: unknown; projectAnnotationsBeforeInitialization?: unknown }
+      | undefined;
+    return {
+      state: win[globalName],
+      storybookInitialized:
+        preview !== undefined &&
+        (preview.storyStoreValue !== undefined || preview.projectAnnotationsBeforeInitialization !== undefined),
+    };
+  }, STORYFREEZE_PREVIEW_STATE_GLOBAL);
 }
 
 function validatePreviewState(raw: unknown, expected: ExpectedPreviewState): StoryFreezePreviewStateV1 {
@@ -209,9 +226,12 @@ export class StoryNavigator {
         throw signal.reason instanceof Error ? signal.reason : new Error('StoryFreeze was interrupted.');
       }
       const observedGeneration = this.stateGeneration;
-      const read = await raceAgainstTimeout(readPreviewState(this.page), deadline - Date.now(), signal);
+      const read = await raceAgainstTimeout(readPreviewSnapshot(this.page), deadline - Date.now(), signal);
       if (read.timedOut) break;
-      lastState = read.value;
+      lastState = read.value.state;
+      if (lastState === undefined && read.value.storybookInitialized) {
+        throw new PreviewAddonNotLoadedError(this.page.currentUrl());
+      }
       if (lastState !== undefined) {
         const state = validatePreviewState(lastState, this.current);
         if (state.status === 'ready') {

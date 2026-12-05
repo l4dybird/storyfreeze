@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
+import { parse, type ParserPlugin } from '@babel/parser';
+import * as types from '@babel/types';
 import * as storybookCommon from 'storybook/internal/common';
 import { loadCsf } from 'storybook/internal/csf-tools';
-import { types } from 'storybook/internal/babel';
 import type { IndexInput, Indexer, IndexerOptions } from 'storybook/internal/types';
 import { createViewportProfileTag } from '../shared/viewport-profile-tag.js';
 import { createStoryCostTag, STORYFREEZE_DEFAULT_STORY_COST_MS } from '../shared/story-cost-tag.js';
@@ -10,6 +11,9 @@ type StaticResolution = { kind: 'found'; node: types.Node } | { kind: 'absent' }
 type ProfileResolution = { kind: 'found'; profileKey: string } | { kind: 'absent' } | { kind: 'unknown' };
 
 const absent = { kind: 'absent' } as const;
+// CSF 4 factories: `preview.meta({...})`, `meta.story({...})`, and `Story.extend({...})`
+// all take the annotations object as their first argument.
+const CSF_FACTORY_METHODS = new Set(['meta', 'story', 'extend']);
 const unknown = { kind: 'unknown' } as const;
 
 // Storybook 10.0-10.4 do not export STORY_FILE_TEST_REGEXP. Keep this as a
@@ -65,7 +69,7 @@ function resolveProperty(
       types.isMemberExpression(unwrapped.callee) &&
       !unwrapped.callee.computed &&
       types.isIdentifier(unwrapped.callee.property) &&
-      (unwrapped.callee.property.name === 'story' || unwrapped.callee.property.name === 'extend') &&
+      CSF_FACTORY_METHODS.has(unwrapped.callee.property.name) &&
       firstArgument &&
       !types.isSpreadElement(firstArgument) &&
       !types.isArgumentPlaceholder(firstArgument) &&
@@ -102,12 +106,10 @@ function collectBindings(program: types.Program): Map<string, types.Node | null 
   for (const statement of program.body) {
     if (types.isVariableDeclaration(statement)) collectDeclaration(statement);
     if (types.isExportNamedDeclaration(statement)) collectDeclaration(statement.declaration);
-    if (
-      types.isExportDefaultDeclaration(statement) &&
-      types.isIdentifier(statement.declaration) &&
-      !bindings.has('default')
-    ) {
-      bindings.set('default', bindings.get(statement.declaration.name));
+    if (types.isExportDefaultDeclaration(statement) && !bindings.has('default')) {
+      const declaration = statement.declaration;
+      if (types.isIdentifier(declaration)) bindings.set('default', bindings.get(declaration.name));
+      else if (types.isExpression(declaration)) bindings.set('default', declaration);
     }
   }
   return bindings;
@@ -193,7 +195,7 @@ function resolveLocalValue(
       types.isMemberExpression(unwrapped.callee) &&
       !unwrapped.callee.computed &&
       types.isIdentifier(unwrapped.callee.property) &&
-      (unwrapped.callee.property.name === 'story' || unwrapped.callee.property.name === 'extend') &&
+      CSF_FACTORY_METHODS.has(unwrapped.callee.property.name) &&
       firstArgument &&
       !types.isSpreadElement(firstArgument) &&
       !types.isArgumentPlaceholder(firstArgument) &&
@@ -446,16 +448,111 @@ function estimateStoryCostMs(facts: CostFacts): number {
   return (1 + extraKeys.size) * (STORYFREEZE_DEFAULT_STORY_COST_MS + (facts.delayMs ?? 0));
 }
 
+function parserPlugins(fileName: string): ParserPlugin[] {
+  if (/\.[cm]?tsx$/.test(fileName)) return ['typescript', 'jsx', 'decorators-legacy'];
+  if (/\.[cm]?ts$/.test(fileName)) return ['typescript', 'decorators-legacy'];
+  return ['jsx', 'decorators-legacy'];
+}
+
+type StoryFileAnalysis = {
+  bindings: Map<string, types.Node | null | undefined>;
+  meta: types.Node | null | undefined;
+  stories: Map<string, types.Node | null | undefined>;
+};
+
+/**
+ * The receiver of a CSF 4 factory call, read as `receiver.method(...)`, when the
+ * receiver is a local binding.
+ */
+function factoryReceiver(node: types.Node | null | undefined, method: string): string | undefined {
+  const call = unwrap(node);
+  if (
+    types.isCallExpression(call) &&
+    types.isMemberExpression(call.callee) &&
+    !call.callee.computed &&
+    types.isIdentifier(call.callee.property) &&
+    call.callee.property.name === method &&
+    types.isIdentifier(call.callee.object)
+  ) {
+    return call.callee.object.name;
+  }
+  return undefined;
+}
+
+/**
+ * CSF 4 files may omit the default export; their stories call `meta.story()`.
+ * `Story.extend()` receives a story, not the meta, so it is followed back to the
+ * `meta.story()` call it extends.
+ */
+function csfFactoryMeta(
+  stories: Map<string, types.Node | null | undefined>,
+  bindings: Map<string, types.Node | null | undefined>,
+): types.Node | undefined {
+  for (const story of stories.values()) {
+    let current = story;
+    const seen = new Set<string>();
+    for (;;) {
+      const metaName = factoryReceiver(current, 'story');
+      if (metaName !== undefined) {
+        if (bindings.has(metaName)) return bindings.get(metaName) ?? undefined;
+        break;
+      }
+      const baseName = factoryReceiver(current, 'extend');
+      if (baseName === undefined || seen.has(baseName) || !bindings.has(baseName)) break;
+      seen.add(baseName);
+      current = bindings.get(baseName);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads the story file with StoryFreeze's own parser.
+ *
+ * Storybook 11 replaced the Babel AST exposed by `storybook/internal/csf-tools`
+ * with ESTree nodes and removed `storybook/internal/babel`. Parsing here keeps
+ * the static hints independent of Storybook's internal AST across 10 and 11;
+ * Storybook still decides which stories exist through `loadCsf().indexInputs`.
+ */
+export function analyzeStoryFile(code: string, fileName: string): StoryFileAnalysis {
+  const program = parse(code, { sourceType: 'module', plugins: parserPlugins(fileName) }).program;
+  const bindings = collectBindings(program);
+  const stories = new Map<string, types.Node | null | undefined>();
+  for (const statement of program.body) {
+    if (!types.isExportNamedDeclaration(statement)) continue;
+    if (types.isVariableDeclaration(statement.declaration)) {
+      for (const declarator of statement.declaration.declarations) {
+        if (types.isIdentifier(declarator.id)) stories.set(declarator.id.name, declarator.init);
+      }
+    }
+    if (!statement.source) {
+      for (const specifier of statement.specifiers) {
+        if (!types.isExportSpecifier(specifier) || !types.isIdentifier(specifier.local)) continue;
+        const exported = types.isIdentifier(specifier.exported) ? specifier.exported.name : specifier.exported.value;
+        stories.set(exported, bindings.get(specifier.local.name));
+      }
+    }
+  }
+  return { bindings, meta: bindings.get('default') ?? csfFactoryMeta(stories, bindings), stories };
+}
+
 export function addViewportProfileTags(code: string, fileName: string, options: IndexerOptions): IndexInput[] {
   const csf = loadCsf(code, { ...options, fileName }).parse();
-  const bindings = collectBindings(csf._ast.program);
+  let analysis: StoryFileAnalysis;
+  try {
+    analysis = analyzeStoryFile(code, fileName);
+  } catch {
+    // The tags are scheduling hints. Never fail a Storybook build over them:
+    // without tags StoryFreeze falls back to runtime discovery and the default cost.
+    return csf.indexInputs;
+  }
+  const { bindings, meta } = analysis;
 
   return csf.indexInputs.map(input => {
     if (input.type !== 'story' || input.subtype === 'test') return input;
-    const storyDeclaration = csf._storyExports[input.exportName];
-    const storyObject = types.isVariableDeclarator(storyDeclaration) ? storyDeclaration.init : storyDeclaration;
-    const screenshot = mergedScreenshotOptions(csf._metaNode, storyObject, bindings);
-    const profile = resolveViewportProfile(csf._metaNode, storyObject, screenshot, bindings);
+    const storyObject = analysis.stories.get(input.exportName);
+    const screenshot = mergedScreenshotOptions(meta, storyObject, bindings);
+    const profile = resolveViewportProfile(meta, storyObject, screenshot, bindings);
     const cost = estimateStoryCostMs(costFacts(screenshot, bindings));
     const tags = [
       ...(input.tags ?? []),

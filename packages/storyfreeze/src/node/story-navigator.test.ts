@@ -5,6 +5,7 @@ import {
   type StoryFreezePreviewStateV1,
 } from '../shared/preview-protocol.js';
 import { createStoryPreviewUrl, StoryNavigator } from './story-navigator.js';
+import { PreviewAddonNotLoadedError } from './errors.js';
 
 function ready(storyId: string, requestId: string): StoryFreezePreviewStateV1 {
   return {
@@ -59,7 +60,7 @@ function notifyingPage(options: {
         // interleaving these tests need to reproduce.
         const observed = holder.state;
         options.onStateRead?.(holder.reads);
-        return observed;
+        return { state: observed, storybookInitialized: false };
       }
       if (argument?.method) return undefined;
       return { available: true, notifiesStateChanges: options.notifiesStateChanges };
@@ -96,7 +97,7 @@ describe(StoryNavigator, () => {
       }),
       currentUrl: () => currentUrl,
       evaluate: vi.fn(async (_fn: unknown, argument: any) => {
-        if (typeof argument === 'string') return state;
+        if (typeof argument === 'string') return { state, storybookInitialized: true };
         if (argument.method === 'selectStory') {
           state = ready(argument.argument.storyId, argument.argument.requestId);
           return { ...argument.argument, generation: 2 };
@@ -126,7 +127,7 @@ describe(StoryNavigator, () => {
         page.currentUrl.mockReturnValue(url);
       }),
       currentUrl: vi.fn(() => ''),
-      evaluate: vi.fn(async () => state),
+      evaluate: vi.fn(async () => ({ state, storybookInitialized: false })),
     };
     const navigator = new StoryNavigator(page as never, new URL('https://example.test'), 0);
     await navigator.navigate('button--primary');
@@ -239,12 +240,49 @@ describe(StoryNavigator, () => {
     await expect(waiting).rejects.toThrow('cancelled');
   });
 
+  it('fails at once when Storybook initialized without the StoryFreeze annotations', async () => {
+    let currentUrl = '';
+    const page = {
+      goto: vi.fn(async (url: string) => (currentUrl = url)),
+      currentUrl: () => currentUrl,
+      evaluate: vi.fn(async () => ({ state: undefined, storybookInitialized: true })),
+    };
+    const navigator = new StoryNavigator(page as never, new URL('https://example.test'), 0);
+    await navigator.navigate('button--primary');
+    const startedAt = Date.now();
+    const waiting = navigator.waitForReady(10_000);
+    await expect(waiting).rejects.toBeInstanceOf(PreviewAddonNotLoadedError);
+    await expect(waiting).rejects.toThrow("import * as storyfreeze from 'storyfreeze/preview'");
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it('keeps waiting while Storybook is still loading its annotations', async () => {
+    let currentUrl = '';
+    let reads = 0;
+    const page = {
+      goto: vi.fn(async (url: string) => (currentUrl = url)),
+      currentUrl: () => currentUrl,
+      evaluate: vi.fn(async () => {
+        reads += 1;
+        if (reads < 3) return { state: undefined, storybookInitialized: false };
+        const parsed = new URL(currentUrl);
+        return {
+          state: ready(parsed.searchParams.get('id')!, parsed.searchParams.get('storyfreezeRequestId')!),
+          storybookInitialized: true,
+        };
+      }),
+    };
+    const navigator = new StoryNavigator(page as never, new URL('https://example.test'), 0);
+    await navigator.navigate('button--primary');
+    await expect(navigator.waitForReady(1_000)).resolves.toMatchObject({ viewport: { width: 800 } });
+  });
+
   it('aborts a pending managed readiness check', async () => {
     let currentUrl = '';
     const page = {
       goto: vi.fn(async (url: string) => (currentUrl = url)),
       currentUrl: () => currentUrl,
-      evaluate: vi.fn(async () => undefined),
+      evaluate: vi.fn(async () => ({ state: undefined, storybookInitialized: false })),
     };
     const navigator = new StoryNavigator(page as never, new URL('https://example.test'), 0);
     await navigator.navigate('button--primary');

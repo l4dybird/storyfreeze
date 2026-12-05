@@ -68,6 +68,28 @@ export class PreviewRenderError extends Error {
   }
 }
 
+/**
+ * Storybook initialized its preview, but the StoryFreeze preview annotations
+ * never ran. They publish their state while Storybook loads the project
+ * annotations, before the preview store exists, so this is decided by order,
+ * not by a timeout, and never depends on how slow a story renders.
+ */
+export class PreviewAddonNotLoadedError extends Error {
+  name = 'PreviewAddonNotLoadedError';
+
+  constructor(url: string) {
+    super(
+      [
+        `Storybook loaded ${url}, but the StoryFreeze preview annotations are not part of this build.`,
+        'With CSF 4 (`definePreview` in .storybook/preview), Storybook ignores addon annotations from .storybook/main; register StoryFreeze in the preview instead:',
+        "  import * as storyfreeze from 'storyfreeze/preview';",
+        '  export default definePreview({ addons: [storyfreeze], /* ... */ });',
+        "Otherwise, add 'storyfreeze' to `addons` in .storybook/main and rebuild Storybook.",
+      ].join('\n'),
+    );
+  }
+}
+
 export class PreviewReadyTimeoutError extends Error {
   name = 'PreviewReadyTimeoutError';
 

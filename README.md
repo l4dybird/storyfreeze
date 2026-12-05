@@ -120,14 +120,17 @@ First, add `storyfreeze` to your Storybook config file:
 ```js
 /* .storybook/main.js */
 
-module.exports = {
-  stories: ['../src/**/*.stories.@(js|mdx)'],
+/** @type { import('@storybook/react-vite').StorybookConfig } */
+const config = {
+  stories: ['../src/**/*.stories.@(js|jsx|ts|tsx)'],
   addons: [
-    '@storybook/addon-actions',
-    '@storybook/addon-links',
+    '@storybook/addon-docs',
     'storyfreeze', // <-- Add storyfreeze
   ],
+  framework: '@storybook/react-vite',
 };
+
+export default config;
 ```
 
 The addon automatically registers StoryFreeze's preview hooks. Configure capture
@@ -159,16 +162,22 @@ continue through runtime viewport discovery.
 ```js
 /* .storybook/preview.js */
 
-export const parameters = {
-  // Global parameter is optional.
-  screenshot: {
-    // Put global screenshot parameters(e.g. viewport)
+/** @type { import('@storybook/react-vite').Preview } */
+const preview = {
+  parameters: {
+    // Global parameter is optional.
+    screenshot: {
+      // Put global screenshot parameters (e.g. viewport)
+    },
   },
 };
+
+export default preview;
 ```
 
 > [!NOTE]
-> You can set configuration of screenshot with `addParameters` and `screenshot` key.
+> Global options set in `parameters.screenshot` apply to every story. Stories and
+> components override them with their own `parameters.screenshot`.
 
 #### Setup your stories(optional)
 
@@ -205,8 +214,9 @@ export const Small = {
 #### Run `storyfreeze` Command
 
 ```sh
-$ npx start-storybook -p 9009
-$ npx storyfreeze http://localhost:9009
+$ storybook build -o storybook-static
+$ npx vite preview --outDir storybook-static --port 9001
+$ npx storyfreeze http://localhost:9001
 ```
 
 ## API
@@ -324,24 +334,30 @@ type Viewport = {
 `Viewport` values are available in `viewports` field such as:
 
 ```js
-addParameters({
-  screenshot: {
-    viewports: {
-      large: {
-        width: 1024,
-        height: 768,
-      },
-      small: {
-        width: 375,
-        height: 668,
-      },
-      xsmall: {
-        width: 320,
-        height: 568,
+/* .storybook/preview.js */
+
+const preview = {
+  parameters: {
+    screenshot: {
+      viewports: {
+        large: {
+          width: 1024,
+          height: 768,
+        },
+        small: {
+          width: 375,
+          height: 668,
+        },
+        xsmall: {
+          width: 320,
+          height: 568,
+        },
       },
     },
   },
-});
+};
+
+export default preview;
 ```
 
 ### function `isScreenshot`

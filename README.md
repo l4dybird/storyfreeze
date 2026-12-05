@@ -6,8 +6,8 @@
 > originally forked from [reg-viz/storycap](https://github.com/reg-viz/storycap).
 > It is not an official successor to either project.
 
-StoryFreeze captures Storybook 10 stories with Playwright while preserving the
-established Storycapture output contract where it remains applicable. The
+StoryFreeze captures Storybook 10 and 11 stories with Playwright while preserving
+the established Storycapture output contract where it remains applicable. The
 package and CLI use the `storyfreeze` name and require Node.js 22 or newer.
 
 [storybook]: https://github.com/storybooks/storybook
@@ -30,6 +30,7 @@ It is primarily responsible for image generation necessary for Visual Testing su
 - [Install](#install)
 - [Getting Started](#getting-started)
   - [Setup Storybook](#setup-storybook)
+    - [CSF 4 (`definePreview`)](#csf-4-definepreview)
   - [Setup your stories(optional)](#setup-your-storiesoptional)
   - [Run `storyfreeze` Command](#run-storyfreeze-command)
 - [API](#api)
@@ -71,9 +72,9 @@ It is primarily responsible for image generation necessary for Visual Testing su
 
 ## Install
 
-StoryFreeze requires Node.js 22 or newer and Storybook 10. The package is
-ESM-only: use `import` or dynamic `import()`. CommonJS `require('storyfreeze')`
-is not supported.
+StoryFreeze requires Node.js 22 or newer and Storybook 10 or 11. Storybook 11
+itself requires Node.js 22.12 or newer. The package is ESM-only: use `import` or
+dynamic `import()`. CommonJS `require('storyfreeze')` is not supported.
 
 ```sh
 $ npm install storyfreeze
@@ -84,8 +85,8 @@ Browser installation is explicit; installing StoryFreeze does not automatically 
 
 ## Getting Started
 
-StoryFreeze captures a static or hosted Storybook 10 that has the StoryFreeze
-addon installed. Build and serve Storybook before starting the CLI:
+StoryFreeze captures a static or hosted Storybook 10 or 11 build that has the
+StoryFreeze addon installed. Build and serve Storybook before starting the CLI:
 
 ```sh
 $ storybook build -o storybook-static
@@ -105,7 +106,7 @@ The static server must preserve the query string on `iframe.html`. If you use
 StoryFreeze stops before capturing when a redirect removes the story or request
 query parameters.
 
-StoryFreeze can also crawl an already hosted Storybook 10 build, as long as it
+StoryFreeze can also crawl an already hosted Storybook 10 or 11 build, as long as it
 was built with the StoryFreeze addon. Enable the Chromium sandbox for hosted
 Storybooks (see [Chromium version](#chromium-version)):
 
@@ -135,6 +136,35 @@ export default config;
 
 The addon automatically registers StoryFreeze's preview hooks. Configure capture
 behavior with the `screenshot` parameter; do not register the decorator manually.
+
+#### CSF 4 (`definePreview`)
+
+When `.storybook/preview` uses CSF 4 `definePreview`, which is the default for new
+Storybook 11 projects, Storybook builds the preview only from that file and
+ignores addon preview annotations from `.storybook/main`. Register StoryFreeze's
+preview annotations there as well, and keep `storyfreeze` in `main.js` for the
+indexer:
+
+```ts
+/* .storybook/preview.ts */
+
+import { definePreview } from '@storybook/react-vite';
+import * as storyfreeze from 'storyfreeze/preview';
+
+export default definePreview({
+  addons: [storyfreeze],
+  parameters: {
+    screenshot: {
+      // Global screenshot parameters (e.g. viewport)
+    },
+  },
+});
+```
+
+`storybook dev` adds this registration automatically, but `storybook build` does
+not, so commit it to the preview file. Registering StoryFreeze in both files does
+not run its hooks twice. If the registration is missing, the CLI stops on the
+first story with this guidance instead of timing out.
 
 For Storybook viewport globals, the addon also adds a namespaced viewport-key tag
 to `index.json` when the value can be determined statically. StoryFreeze uses the
@@ -223,9 +253,10 @@ $ npx storyfreeze http://localhost:9001
 
 ### `withScreenshot`
 
-The Storybook decorator used by the addon to notify StoryFreeze. Storybook 10
-loads it automatically from `storyfreeze/preview`; applications should configure
-`parameters.screenshot` instead of registering this decorator manually.
+The Storybook decorator used by the addon to notify StoryFreeze. Storybook loads
+it from `storyfreeze/preview`, automatically for an object preview and through
+`definePreview({ addons: [storyfreeze] })` for CSF 4; applications should
+configure `parameters.screenshot` instead of registering this decorator manually.
 
 ### type `ScreenshotOptions`
 
@@ -754,21 +785,29 @@ automatically.
 
 ### Storybook versions
 
-The package peer range is Storybook `^10.0.0`. The release gate uses the current
-Storybook 10 React/Vite fixture for complete managed static E2E. The
-packed preset is also load-checked with Storybook 10.0 and 10.4 so the viewport
+The package peer range is Storybook `^10.0.0 || ^11.0.0`. The release gate runs
+complete managed static E2E on two React/Vite fixtures:
+
+- `examples/react-vite`: Storybook 10 with an object preview
+- `examples/react-vite-storybook11`: Storybook 11 with an object preview and a CSF
+  4 `definePreview`, which must produce pixel-identical screenshots, plus a CSF 4
+  preview without the registration, which must fail with guidance
+
+The packed preset is also load-checked with Storybook 10.0 and 10.4 so the viewport
 indexer fallback remains compatible with releases that do not export
-`STORY_FILE_TEST_REGEXP`.
+`STORY_FILE_TEST_REGEXP`. The indexer parses story files with its own Babel
+parser, so it does not depend on Storybook's internal AST, which changed in 11.
 
 - Managed mode:
   - [x] Storybook 10.x
+  - [x] Storybook 11.x
 
 See also packages in `examples` directory.
 
 ### UI frameworks
 
 The addon integration is UI-framework neutral. React + Vite is the blocking
-release fixture; other Storybook 10 framework integrations are supported by the
+release fixture; other Storybook 10 and 11 framework integrations are supported by the
 same preview protocol but are not separate release-gate fixtures.
 
 ## How it works

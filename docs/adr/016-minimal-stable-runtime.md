@@ -1,6 +1,6 @@
 # ADR-016: Minimal stable runtime and release evidence
 
-- Status: Accepted; amended 2026-11-30 (see Amendments)
+- Status: Accepted; amended 2026-11-30 (see Amendments); Storybook versions amended by ADR-017
 - Date: 2026-07-20
 - Applies to: StoryFreeze 0.2 stable contract
 - Supersedes: ADR-009 through ADR-015
@@ -238,6 +238,11 @@ passes every gate above. The resulting exact p50/p95, CPU, and RSS values must b
 added to this section before the PR becomes Ready.
 
 ## Amendments
+
+### 2026-12-05
+
+- **Storybook versions.** StoryFreeze 0.4 supports Storybook 10 and 11 static or
+  hosted builds. See [ADR-017](017-storybook-10-and-11.md).
 
 ### 2026-11-30
 

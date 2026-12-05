@@ -2,6 +2,7 @@
 
 <!-- toc -->
 
+- [From 0.3 to 0.4: Storybook 11](#from-03-to-04-storybook-11)
 - [From Storycapture 9 to StoryFreeze](#from-storycapture-9-to-storyfreeze)
 - [From 0.2.0-rc.2 to the stable runtime contract](#from-020-rc2-to-the-stable-runtime-contract)
 - [Migrating to the Playwright-only browser runtime](#migrating-to-the-playwright-only-browser-runtime)
@@ -20,6 +21,39 @@
   - [Managed mode for React](#managed-mode-for-react)
 
 <!-- tocstop -->
+
+## From 0.3 to 0.4: Storybook 11
+
+StoryFreeze 0.4 supports Storybook 10 and 11. Projects that stay on Storybook 10
+need no changes.
+
+To upgrade to Storybook 11, follow Storybook's own migration guide first.
+Storybook 11 requires Node.js 22.12 or newer and TypeScript 5.9 or newer for
+typed projects. StoryFreeze itself still runs on Node.js 22.
+
+If `.storybook/preview` uses CSF 4 `definePreview`, which `storybook upgrade`
+and new Storybook 11 projects use, also register StoryFreeze's preview
+annotations there. Storybook ignores addon annotations from `.storybook/main` for
+a CSF 4 preview:
+
+```diff
+// .storybook/preview.ts
+import { definePreview } from '@storybook/react-vite';
++ import * as storyfreeze from 'storyfreeze/preview';
+
+export default definePreview({
+-  addons: [],
++  addons: [storyfreeze],
+});
+```
+
+Keep `storyfreeze` in the `addons` of `.storybook/main` as well; it provides the
+index hints. A missing preview registration makes the CLI stop on the first
+story with this guidance.
+
+`parameters.viewport.defaultViewport` was removed in Storybook 11. StoryFreeze
+reads the viewport from `initialGlobals` or story `globals` instead, as Storybook
+does.
 
 ## From Storycapture 9 to StoryFreeze
 

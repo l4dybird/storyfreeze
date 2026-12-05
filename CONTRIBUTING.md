@@ -87,8 +87,8 @@ $ pnpm --filter <package-name> test
 $ pnpm e2e
 ```
 
-This runs the existing Storybook 10 fixture against the packed StoryFreeze
-tarball. Run `pnpm build` first when invoking a packing command directly;
+This runs the Storybook 10 and Storybook 11 fixtures against the packed
+StoryFreeze tarball. Run `pnpm build` first when invoking a packing command directly;
 dependency installation and `npm pack` intentionally do not compile the package.
 
 ### Single fixture

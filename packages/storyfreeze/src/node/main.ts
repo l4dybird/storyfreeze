@@ -148,7 +148,7 @@ function reportedOptions(options: MainOptions): Record<string, unknown> {
   };
 }
 
-/** Run StoryFreeze against an externally hosted Storybook 10 static build. */
+/** Run StoryFreeze against an externally hosted Storybook 10 or 11 static build. */
 export async function main(mainOptions: MainOptions, overrides: Partial<MainDependencies> = {}) {
   const startedAt = performance.now();
   const dependencies = { ...defaultMainDependencies, ...overrides };

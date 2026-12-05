@@ -3,7 +3,7 @@ import { PlaywrightRuntime, type BrowserConsoleMessage, type BrowserSessionOptio
 import type { Story } from './story.js';
 import type { ManagedStorybookConnection } from './managed-storybook-connection.js';
 import type { MainOptions } from './types.js';
-import type { Exposed, StrictScreenshotOptions, VariantKey } from '../shared/types.js';
+import type { Exposed, ScreenshotOptions, StrictScreenshotOptions, VariantKey } from '../shared/types.js';
 import {
   CaptureAttemptDidNotDrainError,
   InvalidCurrentStoryStateError,
@@ -26,6 +26,7 @@ import { CaptureDeadline } from './capture-deadline.js';
 import {
   normalizeEmulationProfile,
   resolveViewport,
+  emulationClassKey,
   sameEmulationClass,
   sameEmulationProfile,
   toViewport,
@@ -43,6 +44,8 @@ interface ScreenshotResult {
   succeeded: boolean;
   variantKeysToPush: VariantKey[];
   defaultVariantSuffix?: string;
+  /** Emulation class of the browser context after the attempt, for class-aware scheduling. */
+  emulationClass?: string;
 }
 
 /** One Playwright/Chromium process with one persistent managed Preview page. */
@@ -173,6 +176,13 @@ export class CapturingBrowser extends PlaywrightRuntime {
     return true;
   }
 
+  /** Tags a variant with the emulation class it will capture in, so the queue can batch by class. */
+  private withEmulationClass(mergedRoot: ScreenshotOptions, variant: VariantKey): VariantKey {
+    const options = mergeScreenshotOptions(this.baseScreenshotOptions, pickupWithVariantKey(mergedRoot, variant));
+    const viewport = resolveViewport(options.viewport, this.getDeviceDescriptors());
+    return viewport ? { ...variant, emulationClass: emulationClassKey(normalizeEmulationProfile(viewport)) } : variant;
+  }
+
   private warnInvalidVariants(reason: InvalidVariantKeysReason | null) {
     if (!reason) return;
     if (reason.type === 'notFound') {
@@ -261,7 +271,9 @@ export class CapturingBrowser extends PlaywrightRuntime {
       if (result.buffer) this.capturesInContext += 1;
       retainedBuffer = result.buffer;
       releaseAbandonedBuffer();
-      return result;
+      return this.viewport
+        ? { ...result, emulationClass: emulationClassKey(normalizeEmulationProfile(this.viewport)) }
+        : result;
     })();
 
     try {
@@ -334,7 +346,9 @@ export class CapturingBrowser extends PlaywrightRuntime {
       );
       const [invalidReason, variants] = extractVariantKeys(mergedRoot);
       this.warnInvalidVariants(invalidReason);
-      const variantKeysToPush = this.currentVariantKey.isDefault ? variants : [];
+      const variantKeysToPush = this.currentVariantKey.isDefault
+        ? variants.map(variant => this.withEmulationClass(mergedRoot, variant))
+        : [];
 
       if (merged.skip) {
         await Promise.race([this.waitForDebugInput(), deadline.interruption]);

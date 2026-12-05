@@ -96,7 +96,8 @@ dependency installation and `npm pack` intentionally do not compile the package.
 Run the fixture script directly to test a single example:
 
 ```sh
-$ pnpm --dir examples/react-vite test:storybook10-e2e
+$ pnpm --dir examples/react-vite test:e2e
+$ pnpm --dir examples/react-vite-storybook11 test:e2e
 ```
 
 ## Package changes and releases

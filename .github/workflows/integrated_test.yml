@@ -30,4 +30,24 @@ jobs:
       - run: pnpm build
       - name: Install Playwright Chromium
         run: pnpm --filter storyfreeze exec playwright-core install --with-deps chromium
-      - run: pnpm e2e
+      - run: bash e2e.sh examples/react-vite
+
+  react-vite-storybook11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: '22.18.0'
+          cache: true
+          cache-dependency-path: pnpm-lock.yaml
+          run-install: false
+      - uses: pnpm/action-setup@v6
+      - run: vp install --frozen-lockfile
+      - run: pnpm build
+      - name: Install Playwright Chromium
+        run: pnpm --filter storyfreeze exec playwright-core install --with-deps chromium
+      - run: bash e2e.sh examples/react-vite-storybook11

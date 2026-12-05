@@ -127,6 +127,17 @@ function assertStaticBuild(directoryName) {
     throw new Error(`${directoryName} did not emit a docs entry.`);
   }
 
+  // The StoryFreeze indexer tags every story with a cost hint. Missing tags mean
+  // the preset did not load, which used to break Storybook 11 builds outright.
+  const untagged = entries
+    .filter(entry => entry.type === 'story')
+    .filter(entry => !(entry.tags || []).some(tag => tag.startsWith('storyfreeze-cost-')));
+  if (untagged.length > 0) {
+    throw new Error(
+      `${directoryName} has stories without StoryFreeze index tags: ${untagged.map(entry => entry.id).join(', ')}.`,
+    );
+  }
+
   const assets = fs.readdirSync(path.join(buildDir, 'assets'));
   if (!assets.some(asset => asset.endsWith('.woff2'))) {
     throw new Error(`${directoryName} did not bundle the local font asset.`);
@@ -447,7 +458,24 @@ async function main() {
   );
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+module.exports = {
+  assertCapture,
+  assertCapturesConcurrently,
+  assertScreenshots,
+  assertStaticBuild,
+  assertVisualParity,
+  findScreenshots,
+  managedScreenshotPaths,
+  requireSuccess,
+  runPnpm,
+  startVitePreview,
+  stopServer,
+  waitForServer,
+};
+
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

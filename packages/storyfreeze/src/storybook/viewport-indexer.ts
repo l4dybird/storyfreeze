@@ -449,8 +449,8 @@ function estimateStoryCostMs(facts: CostFacts): number {
 }
 
 function parserPlugins(fileName: string): ParserPlugin[] {
-  if (/\.m?tsx$/.test(fileName)) return ['typescript', 'jsx', 'decorators-legacy'];
-  if (/\.m?ts$/.test(fileName)) return ['typescript', 'decorators-legacy'];
+  if (/\.[cm]?tsx$/.test(fileName)) return ['typescript', 'jsx', 'decorators-legacy'];
+  if (/\.[cm]?ts$/.test(fileName)) return ['typescript', 'decorators-legacy'];
   return ['jsx', 'decorators-legacy'];
 }
 
@@ -460,20 +460,47 @@ type StoryFileAnalysis = {
   stories: Map<string, types.Node | null | undefined>;
 };
 
-/** CSF 4 files may omit the default export; their stories call `meta.story()`. */
+/**
+ * The receiver of a CSF 4 factory call, read as `receiver.method(...)`, when the
+ * receiver is a local binding.
+ */
+function factoryReceiver(node: types.Node | null | undefined, method: string): string | undefined {
+  const call = unwrap(node);
+  if (
+    types.isCallExpression(call) &&
+    types.isMemberExpression(call.callee) &&
+    !call.callee.computed &&
+    types.isIdentifier(call.callee.property) &&
+    call.callee.property.name === method &&
+    types.isIdentifier(call.callee.object)
+  ) {
+    return call.callee.object.name;
+  }
+  return undefined;
+}
+
+/**
+ * CSF 4 files may omit the default export; their stories call `meta.story()`.
+ * `Story.extend()` receives a story, not the meta, so it is followed back to the
+ * `meta.story()` call it extends.
+ */
 function csfFactoryMeta(
   stories: Map<string, types.Node | null | undefined>,
   bindings: Map<string, types.Node | null | undefined>,
 ): types.Node | undefined {
   for (const story of stories.values()) {
-    const call = unwrap(story);
-    if (
-      types.isCallExpression(call) &&
-      types.isMemberExpression(call.callee) &&
-      types.isIdentifier(call.callee.object) &&
-      bindings.has(call.callee.object.name)
-    ) {
-      return bindings.get(call.callee.object.name) ?? undefined;
+    let current = story;
+    const seen = new Set<string>();
+    for (;;) {
+      const metaName = factoryReceiver(current, 'story');
+      if (metaName !== undefined) {
+        if (bindings.has(metaName)) return bindings.get(metaName) ?? undefined;
+        break;
+      }
+      const baseName = factoryReceiver(current, 'extend');
+      if (baseName === undefined || seen.has(baseName) || !bindings.has(baseName)) break;
+      seen.add(baseName);
+      current = bindings.get(baseName);
     }
   }
   return undefined;

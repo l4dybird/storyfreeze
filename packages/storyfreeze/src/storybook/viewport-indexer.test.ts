@@ -45,6 +45,23 @@ describe(addViewportProfileTags, () => {
     });
   });
 
+  it('finds the CSF 4 meta through extend() chains, not the extended story', () => {
+    // Only an extended story is exported first, and the story it extends is a
+    // local. Its receiver is a story, so treating it as the meta would read the
+    // story's own annotations as meta annotations.
+    const code = `
+      import preview from '../.storybook/preview';
+      const meta = preview.meta({ title: 'Example', parameters: { screenshot: { delay: 100 } } });
+      const Base = meta.story({ parameters: { screenshot: { delay: 900 } } });
+      export const Extended = Base.extend({});
+      export const Primary = meta.story({});
+    `;
+    expect(costTags(code)).toEqual({
+      Extended: [createStoryCostTag(STORYFREEZE_DEFAULT_STORY_COST_MS + 100)],
+      Primary: [createStoryCostTag(STORYFREEZE_DEFAULT_STORY_COST_MS + 100)],
+    });
+  });
+
   it('reads CSF 4 story globals through meta.story()', () => {
     expect(
       storyTags(`

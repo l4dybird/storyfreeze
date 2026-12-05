@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { CaptureReportRecorder } from './capture-report.js';
 import { FileSystem } from './file.js';
 import { Logger } from './logger.js';
-import { assignStories, createScreenshotService, type ScreenshotWorker } from './screenshot-service.js';
+import { assignStories, CaptureQueue, createScreenshotService, type ScreenshotWorker } from './screenshot-service.js';
 import type { Story } from './story.js';
 import type { MainOptions } from './types.js';
 
@@ -330,5 +330,125 @@ describe(createScreenshotService, () => {
     expect(recorder.build('failed').attempts).toMatchObject([
       { storyId: 'broken', outcome: 'failed', error: 'render exploded' },
     ]);
+  });
+});
+
+describe(CaptureQueue, () => {
+  const root = (id: string): Story => ({ id, kind: 'Bench', story: id, version: 'v5' });
+  const variant = (keys: string[], emulationClass?: string) => ({
+    isDefault: false,
+    keys,
+    ...(emulationClass ? { emulationClass } : {}),
+  });
+  const label = (request: { story: Story; variantKey: { keys: string[] }; retryCount: number }) =>
+    `${request.story.id}${request.variantKey.keys.length ? `/${request.variantKey.keys.join('+')}` : ''}${
+      request.retryCount ? `#${request.retryCount}` : ''
+    }`;
+
+  /**
+   * Runs one worker to completion. Roots report the desktop class and push the
+   * given variants; variants report their own class, as CapturingBrowser does.
+   */
+  function drain(queue: CaptureQueue, workerId: number, variantsByStory: Record<string, ReturnType<typeof variant>[]>) {
+    const order: string[] = [];
+    let classChanges = 0;
+    let current: string | undefined;
+    for (let request = queue.take(workerId); request; request = queue.take(workerId)) {
+      order.push(label(request));
+      const actual = request.variantKey.emulationClass ?? 'desktop';
+      if (current !== undefined && actual !== current) classChanges += 1;
+      current = actual;
+      queue.observeClass(workerId, actual);
+      if (request.variantKey.keys.length === 0) {
+        queue.enqueueVariants(workerId, request.story, variantsByStory[request.story.id] ?? []);
+      }
+      queue.complete();
+    }
+    return { order, classChanges };
+  }
+
+  it('batches a worker by emulation class so it changes class once', () => {
+    const queue = new CaptureQueue([[root('a'), root('b')]]);
+    const result = drain(queue, 0, {
+      a: [
+        variant(['L'], 'desktop'),
+        variant(['S'], 'mobile'),
+        variant(['L', 'hover'], 'desktop'),
+        variant(['S', 'hover'], 'mobile'),
+      ],
+      b: [variant(['L'], 'desktop'), variant(['S'], 'mobile')],
+    });
+    expect(result.order).toEqual(['a', 'a/L', 'a/L+hover', 'b', 'b/L', 'b/S', 'a/S', 'a/S+hover']);
+    expect(result.classChanges).toBe(1);
+    expect(queue.isDrained()).toBe(true);
+  });
+
+  it('keeps the definition order when no variant class is known', () => {
+    const queue = new CaptureQueue([[root('a'), root('b')]]);
+    const result = drain(queue, 0, {
+      a: [variant(['L']), variant(['S']), variant(['L', 'hover'])],
+      b: [variant(['S'])],
+    });
+    expect(result.order).toEqual(['a', 'a/L', 'a/S', 'a/L+hover', 'b', 'b/S']);
+  });
+
+  it('steals work in its own class before changing class', () => {
+    const queue = new CaptureQueue([[root('a')], []]);
+    const first = queue.take(0)!;
+    queue.observeClass(0, 'desktop');
+    queue.enqueueVariants(0, first.story, [
+      variant(['L'], 'desktop'),
+      variant(['S'], 'mobile'),
+      variant(['L', 'hover'], 'desktop'),
+      variant(['S', 'hover'], 'mobile'),
+    ]);
+    queue.complete();
+
+    // Worker 1 is in the mobile class: it steals mobile work from the end of
+    // worker 0's lane and leaves the desktop work to worker 0.
+    queue.observeClass(1, 'mobile');
+    expect(label(queue.take(1)!)).toBe('a/S+hover');
+    queue.complete();
+    expect(label(queue.take(1)!)).toBe('a/S');
+    queue.complete();
+    expect(label(queue.take(0)!)).toBe('a/L');
+    queue.complete();
+    // With no mobile work left anywhere, worker 1 takes desktop work.
+    expect(label(queue.take(1)!)).toBe('a/L+hover');
+    queue.complete();
+    expect(queue.isDrained()).toBe(true);
+  });
+
+  it('retries a failed request next, in a fresh context, before batching resumes', () => {
+    const queue = new CaptureQueue([[root('a')]]);
+    const first = queue.take(0)!;
+    queue.observeClass(0, 'desktop');
+    queue.enqueueVariants(0, first.story, [variant(['S'], 'mobile'), variant(['L'], 'desktop')]);
+    queue.complete();
+
+    const desktop = queue.take(0)!;
+    expect(label(desktop)).toBe('a/L');
+    queue.complete();
+    const mobile = queue.take(0)!;
+    expect(label(mobile)).toBe('a/S');
+    // The attempt failed; CapturingBrowser restarted the context. The retry runs
+    // next with the next retry count, whatever class the worker was in.
+    queue.retry(0, mobile);
+    const retried = queue.take(0)!;
+    expect(label(retried)).toBe('a/S#1');
+    expect(retried.variantKey).toEqual(mobile.variantKey);
+    queue.complete();
+    expect(queue.isDrained()).toBe(true);
+  });
+
+  it('does not enqueue a variant twice when it is stolen and pushed again', () => {
+    const queue = new CaptureQueue([[root('a')]]);
+    const first = queue.take(0)!;
+    queue.enqueueVariants(0, first.story, [variant(['S'], 'mobile')]);
+    queue.enqueueVariants(0, first.story, [variant(['S'], 'mobile')]);
+    queue.complete();
+    expect(label(queue.take(0)!)).toBe('a/S');
+    queue.complete();
+    expect(queue.take(0)).toBeUndefined();
   });
 });

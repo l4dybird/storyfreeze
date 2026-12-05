@@ -83,6 +83,12 @@ export interface StrictScreenshotOptions extends $Strict<ScreenshotOptionFragmen
 export type VariantKey = {
   isDefault: boolean;
   keys: string[];
+  /**
+   * Scheduling hint: the Chromium emulation class (scale, mobile, touch) this
+   * variant captures in, when it is known before the capture runs. Crossing a
+   * class recreates the browser context, so workers batch captures by class.
+   */
+  emulationClass?: string;
 };
 
 export interface Exposed {

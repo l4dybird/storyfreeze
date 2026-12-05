@@ -85,8 +85,10 @@ export function assignStories(stories: readonly Story[], workerCount: number): S
   return assignments.map(assignment => assignment.stories);
 }
 
-class CaptureQueue {
+export class CaptureQueue {
   private readonly lanes: CaptureRequest[][];
+  /** The emulation class each worker's browser context is in, when known. */
+  private readonly laneClasses: Array<string | undefined>;
   private readonly known = new Set<string>();
   private readonly waiters: Array<() => void> = [];
   private active = 0;
@@ -94,6 +96,7 @@ class CaptureQueue {
 
   constructor(assignments: readonly (readonly Story[])[]) {
     this.lanes = assignments.map(stories => stories.map(story => requestFor(story)));
+    this.laneClasses = assignments.map(() => undefined);
     for (const lane of this.lanes) for (const request of lane) this.known.add(request.captureId);
   }
 
@@ -101,19 +104,62 @@ class CaptureQueue {
     return this.lanes.reduce((total, lane) => total + lane.length, 0);
   }
 
+  /**
+   * Prefers work that keeps the worker's browser context: a request in the
+   * worker's current emulation class, or a story root whose class is not known
+   * yet. Requests of another class wait until nothing else is left in the lane,
+   * so each worker crosses classes, and recreates its context, as rarely as
+   * possible. Order within a class is unchanged.
+   */
+  private keepsContext(workerId: number, request: CaptureRequest) {
+    const current = this.laneClasses[workerId];
+    const requested = request.variantKey.emulationClass;
+    return current === undefined || requested === undefined || requested === current;
+  }
+
+  /** Longest other lanes first, so stealing keeps balancing the remaining work. */
+  private otherLanesByLength(workerId: number) {
+    return this.lanes
+      .map((lane, id) => ({ lane, id }))
+      .filter(({ lane, id }) => id !== workerId && lane.length > 0)
+      .sort((left, right) => right.lane.length - left.lane.length || left.id - right.id)
+      .map(({ lane }) => lane);
+  }
+
+  /**
+   * Order of preference: work that keeps the worker's context in its own lane,
+   * then such work stolen from the end of the longest other lane, then the head
+   * of its own lane (a class change), then anything stolen. A worker therefore
+   * changes class, and recreates its context, only when no work in its current
+   * class is left anywhere.
+   */
+  private next(workerId: number): CaptureRequest | undefined {
+    const own = this.lanes[workerId];
+    const ownIndex = own.findIndex(request => this.keepsContext(workerId, request));
+    if (ownIndex >= 0) return own.splice(ownIndex, 1)[0];
+    for (const lane of this.otherLanesByLength(workerId)) {
+      for (let index = lane.length - 1; index >= 0; index -= 1) {
+        if (this.keepsContext(workerId, lane[index])) return lane.splice(index, 1)[0];
+      }
+    }
+    if (own.length > 0) return own.shift();
+    return this.otherLanesByLength(workerId)[0]?.pop();
+  }
+
+  /** Records the class a worker's context is actually in after an attempt. */
+  observeClass(workerId: number, emulationClass: string | undefined) {
+    if (emulationClass !== undefined) this.laneClasses[workerId] = emulationClass;
+  }
+
   take(workerId: number): CaptureRequest | undefined {
     if (this.stopped) return undefined;
-    let request = this.lanes[workerId].shift();
-    if (!request) {
-      let source = -1;
-      for (let candidate = 0; candidate < this.lanes.length; candidate += 1) {
-        if (candidate !== workerId && (source < 0 || this.lanes[candidate].length > this.lanes[source].length)) {
-          source = candidate;
-        }
+    const request = this.next(workerId);
+    if (request) {
+      this.active += 1;
+      if (request.variantKey.emulationClass !== undefined) {
+        this.laneClasses[workerId] = request.variantKey.emulationClass;
       }
-      if (source >= 0 && this.lanes[source].length > 0) request = this.lanes[source].pop();
     }
-    if (request) this.active += 1;
     return request;
   }
 
@@ -132,7 +178,9 @@ class CaptureQueue {
 
   retry(workerId: number, request: CaptureRequest) {
     this.active -= 1;
+    // A failed attempt restarts the context in the class of the request it retries.
     this.lanes[workerId].unshift(requestFor(request.story, request.variantKey, request.retryCount + 1));
+    this.laneClasses[workerId] = undefined;
     this.wakeAll();
   }
 
@@ -180,6 +228,7 @@ export interface ScreenshotWorker {
     succeeded: boolean;
     variantKeysToPush: VariantKey[];
     defaultVariantSuffix?: string;
+    emulationClass?: string;
   }>;
 }
 
@@ -326,6 +375,7 @@ export function createScreenshotService({
             } else {
               record('skipped');
             }
+            queue.observeClass(workerId, result.emulationClass);
             queue.enqueueVariants(workerId, request.story, result.variantKeysToPush);
             queue.complete();
           } catch (error) {

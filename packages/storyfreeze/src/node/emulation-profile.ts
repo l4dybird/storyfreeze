@@ -50,6 +50,11 @@ export function sameEmulationProfile(left: EmulationProfile, right: EmulationPro
   );
 }
 
+/** Stable key for `sameEmulationClass`: equal keys never need a new browser context. */
+export function emulationClassKey(profile: EmulationProfile): string {
+  return `${profile.deviceScaleFactor}:${profile.isMobile ? 'mobile' : 'desktop'}:${profile.hasTouch ? 'touch' : 'mouse'}`;
+}
+
 export function sameEmulationClass(left: EmulationProfile, right: EmulationProfile): boolean {
   return (
     left.deviceScaleFactor === right.deviceScaleFactor &&

@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 
+const fs = require('fs');
+const path = require('path');
 const {
+  assertCapture,
   assertCapturesConcurrently,
   assertStaticBuild,
   assertVisualParity,
@@ -18,6 +21,47 @@ const registrationHint = "import * as storyfreeze from 'storyfreeze/preview'";
 // The unregistered build must fail on the first story instead of timing out on
 // every story with retries; this is well under one capture timeout plus retries.
 const unregisteredBudgetMs = 30_000;
+
+const repoDir = path.resolve(__dirname, '..');
+const storybook10FixtureDir = path.join(repoDir, 'examples/react-vite');
+const storybook11FixtureDir = path.join(repoDir, 'examples/react-vite-storybook11');
+
+function listFiles(root, relative = '') {
+  const directory = path.join(root, relative);
+  return fs
+    .readdirSync(directory, { withFileTypes: true })
+    .flatMap(entry => {
+      const child = path.posix.join(relative, entry.name);
+      return entry.isDirectory() ? listFiles(root, child) : [child];
+    })
+    .sort();
+}
+
+/**
+ * The Storybook 11 fixture repeats the Storybook 10 stories so the protocol can
+ * expect the same screenshots. Fail as soon as the copies drift apart.
+ */
+function assertFixtureSourcesMatch() {
+  for (const directoryName of ['src', 'public']) {
+    const expectedRoot = path.join(storybook10FixtureDir, directoryName);
+    const actualRoot = path.join(storybook11FixtureDir, directoryName);
+    const expected = listFiles(expectedRoot);
+    const actual = listFiles(actualRoot);
+    if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+      throw new Error(
+        `examples/react-vite-storybook11/${directoryName} lists different files than examples/react-vite.`,
+      );
+    }
+    const changed = expected.filter(
+      file => !fs.readFileSync(path.join(expectedRoot, file)).equals(fs.readFileSync(path.join(actualRoot, file))),
+    );
+    if (changed.length > 0) {
+      throw new Error(
+        `Keep examples/react-vite-storybook11/${directoryName} identical to examples/react-vite: ${changed.join(', ')}.`,
+      );
+    }
+  }
+}
 
 async function withPreview(directoryName, port, run) {
   const preview = startVitePreview(directoryName, port);
@@ -51,6 +95,7 @@ function assertUnregisteredFailsFast() {
 }
 
 async function main() {
+  assertFixtureSourcesMatch();
   requireSuccess('clear', 'Failed to clear the Storybook 11 fixture.');
   // Type-checks both previews against the installed StoryFreeze tarball, so the
   // CSF 4 registration snippet in the docs is verified with the published types.
@@ -81,15 +126,13 @@ async function main() {
     ]),
   );
 
-  await withPreview('storybook-static/csf4', 9014, () =>
-    assertCapturesConcurrently([
-      {
-        script: 'storyfreeze:csf4-static',
-        directoryName: '__screenshots__/csf4-static',
-        expectedPaths: managedScreenshotPaths,
-        extraFragments: ['Found 3 stories.', 'Started 3 persistent capture workers.'],
-      },
-    ]),
+  await withPreview('storybook-static/csf4', 9014, async () =>
+    assertCapture({
+      script: 'storyfreeze:csf4-static',
+      directoryName: '__screenshots__/csf4-static',
+      expectedPaths: managedScreenshotPaths,
+      extraFragments: ['Found 3 stories.', 'Started 3 persistent capture workers.'],
+    }),
   );
 
   // CSF 4 changes only how the preview is assembled; every capture must match

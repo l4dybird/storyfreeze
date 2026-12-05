@@ -75,6 +75,8 @@
     "typescript": "5.7.3"
   },
   "dependencies": {
+    "@babel/parser": "^7.29.7",
+    "@babel/types": "^7.29.7",
     "chalk": "^2.4.1",
     "gunshi": "^0.36.0",
     "nanomatch": "^1.2.13",

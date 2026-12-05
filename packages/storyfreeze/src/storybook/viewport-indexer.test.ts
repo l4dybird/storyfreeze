@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { addViewportProfileTags, resolveStoryFileTestRegexp, storyfreezeViewportIndexer } from './viewport-indexer.js';
+import { createStoryCostTag, STORYFREEZE_DEFAULT_STORY_COST_MS } from '../shared/story-cost-tag.js';
+import {
+  addViewportProfileTags,
+  analyzeStoryFile,
+  resolveStoryFileTestRegexp,
+  storyfreezeViewportIndexer,
+} from './viewport-indexer.js';
 
 const options = { makeTitle: (title?: string) => title ?? '' };
 
@@ -21,6 +27,56 @@ function costTags(code: string) {
 }
 
 describe(addViewportProfileTags, () => {
+  it('reads CSF 4 factory files that have no default export', () => {
+    const code = `
+      import preview from '../.storybook/preview';
+      const meta = preview.meta({
+        title: 'Example',
+        parameters: { screenshot: { viewports: { LARGE: { width: 1200, height: 800 } }, delay: 100 } },
+      });
+      export const Primary = meta.story({});
+      export const Extended = Primary.extend({ parameters: { screenshot: { delay: 300 } } });
+    `;
+    const large = 'storyfreeze-viewport-obj%3A1200x800%401%3Am0%3At0%3Aoauto';
+    expect(storyTags(code)).toEqual({ Primary: [large], Extended: [large] });
+    expect(costTags(code)).toEqual({
+      Primary: [createStoryCostTag(STORYFREEZE_DEFAULT_STORY_COST_MS + 100)],
+      Extended: [createStoryCostTag(STORYFREEZE_DEFAULT_STORY_COST_MS + 300)],
+    });
+  });
+
+  it('reads CSF 4 story globals through meta.story()', () => {
+    expect(
+      storyTags(`
+        import preview from '../.storybook/preview';
+        const meta = preview.meta({ title: 'Example' });
+        export const Mobile = meta.story({ globals: { viewport: { value: 'mobile1' } } });
+      `),
+    ).toEqual({ Mobile: ['storyfreeze-viewport-mobile1'] });
+  });
+
+  it('follows local exports renamed with an export list', () => {
+    expect(
+      storyTags(`
+        export default { title: 'Example' };
+        const desktopStory = { globals: { viewport: { value: 'desktop' } } };
+        export { desktopStory as Desktop };
+      `),
+    ).toEqual({ Desktop: ['storyfreeze-viewport-desktop'] });
+  });
+
+  it('keeps Storybook index entries without hints when StoryFreeze cannot parse the file', () => {
+    // StoryFreeze reads .js files without the TypeScript plugin, so a TypeScript
+    // cast in a .js story fails its own parse even where Storybook accepts it.
+    const code = `
+      export default { title: 'Example' };
+      export const Primary = { globals: { viewport: { value: 'desktop' } } } as Record<string, unknown>;
+    `;
+    expect(() => analyzeStoryFile(code, '/fixture/Example.stories.js')).toThrow();
+    const inputs = addViewportProfileTags(code, '/fixture/Example.stories.js', options);
+    expect(inputs.map(input => [input.exportName, input.tags ?? []])).toEqual([['Primary', []]]);
+  });
+
   it('adds readable viewport tags for literal story globals', () => {
     expect(
       storyTags(`

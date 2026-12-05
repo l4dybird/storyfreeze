@@ -441,7 +441,7 @@ describe(CaptureQueue, () => {
     expect(queue.isDrained()).toBe(true);
   });
 
-  it('does not enqueue a variant twice when it is stolen and pushed again', () => {
+  it('does not enqueue the same variant twice', () => {
     const queue = new CaptureQueue([[root('a')]]);
     const first = queue.take(0)!;
     queue.enqueueVariants(0, first.story, [variant(['S'], 'mobile')]);

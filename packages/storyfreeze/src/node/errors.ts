@@ -119,3 +119,11 @@ export class PreviewUrlRedirectError extends Error {
     );
   }
 }
+
+export class InteractionTargetNotFoundError extends Error {
+  name = 'InteractionTargetNotFoundError';
+
+  constructor(readonly selector: string) {
+    super(`No element found for selector: ${selector}`);
+  }
+}

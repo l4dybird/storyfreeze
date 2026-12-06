@@ -94,6 +94,45 @@ describe(addViewportProfileTags, () => {
     expect(inputs.map(input => [input.exportName, input.tags ?? []])).toEqual([['Primary', []]]);
   });
 
+  it.each([
+    [
+      'CSF 3 with args, play, and tags',
+      `
+        import { Button } from './Button';
+        export default { title: 'Example/Button', component: Button, tags: ['autodocs'] };
+        export const Primary = { args: { primary: true }, play: async () => {} };
+        export const Secondary = { args: { label: 'Second' }, tags: ['!dev'] };
+      `,
+    ],
+    [
+      'CSF 4 factories with extend() and a test',
+      `
+        import preview from '../.storybook/preview';
+        const meta = preview.meta({ title: 'Example/Card' });
+        export const Base = meta.story({ args: { label: 'Base' } });
+        export const Wide = Base.extend({ args: { label: 'Wide' } });
+        Base.test('renders', async () => {});
+      `,
+    ],
+  ])('gives a file without hints the same tags without parsing it again: %s', (_name, code) => {
+    // Naming `screenshot` in a comment changes nothing but forces the full analysis.
+    const analysed = addViewportProfileTags(`${code}\n// screenshot`, '/fixture/Example.stories.ts', options);
+    expect(addViewportProfileTags(code, '/fixture/Example.stories.ts', options)).toEqual(analysed);
+    expect(analysed.some(input => input.tags?.includes(createStoryCostTag(STORYFREEZE_DEFAULT_STORY_COST_MS)))).toBe(
+      true,
+    );
+  });
+
+  it('takes the full analysis when only an escape sequence spells a hint key', () => {
+    // Neither key is written out, yet the parser reads both; skipping would lose the hint.
+    const code = `
+      export default { title: 'Example' };
+      export const Primary = { parameters: { 'scr\\u0065enshot': { 'v\\u0069ewport': 'iPhone 13' } } };
+    `;
+    expect(code).not.toMatch(/screenshot|viewport/);
+    expect(storyTags(code)).toEqual({ Primary: [expect.stringContaining('iPhone')] });
+  });
+
   it('adds readable viewport tags for literal story globals', () => {
     expect(
       storyTags(`

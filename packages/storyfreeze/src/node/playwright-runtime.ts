@@ -10,6 +10,7 @@ import {
   type Request,
 } from 'playwright-core';
 import type { Viewport } from '../shared/types.js';
+import { InteractionTargetNotFoundError } from './errors.js';
 import {
   waitForVisualCommitInPage,
   waitForVisualCommitWithAbort,
@@ -121,10 +122,6 @@ export class PlaywrightCapturePage {
 
   currentUrl() {
     return this.rawPage.url();
-  }
-
-  async elementExists(selector: string) {
-    return (await this.rawPage.locator(selector).count()) > 0;
   }
 
   evaluate<Result>(fn: () => Result | Promise<Result>): Promise<Awaited<Result>>;
@@ -286,8 +283,10 @@ export class PlaywrightCapturePage {
 
   subscribeConsole(listener: (message: BrowserConsoleMessage) => void) {
     const onConsole = (message: ConsoleMessage) => listener({ text: message.text(), type: message.type() });
-    this.rawPage.on('console', onConsole);
-    return () => this.rawPage.off('console', onConsole);
+    // Unsubscribe from the page subscribed to, even after the context is recreated.
+    const page = this.rawPage;
+    page.on('console', onConsole);
+    return () => page.off('console', onConsole);
   }
 
   subscribeRequests(listeners: RequestListeners) {
@@ -330,7 +329,7 @@ export class PlaywrightCapturePage {
     action: (element: ElementHandle<HTMLElement | SVGElement>) => Promise<void>,
   ) {
     const element = await this.rawPage.$(selector);
-    if (!element) throw new Error(`No element found for selector: ${selector}`);
+    if (!element) throw new InteractionTargetNotFoundError(selector);
     try {
       await action(element);
     } finally {

@@ -3,9 +3,10 @@ import { PlaywrightRuntime, type BrowserConsoleMessage, type BrowserSessionOptio
 import type { Story } from './story.js';
 import type { ManagedStorybookConnection } from './managed-storybook-connection.js';
 import type { MainOptions } from './types.js';
-import type { Exposed, ScreenshotOptions, StrictScreenshotOptions, VariantKey } from '../shared/types.js';
+import type { Exposed, ScreenshotOptions, StrictScreenshotOptions, VariantKey, Viewport } from '../shared/types.js';
 import {
   CaptureAttemptDidNotDrainError,
+  InteractionTargetNotFoundError,
   InvalidCurrentStoryStateError,
   PreviewReadyTimeoutError,
   PreviewStateMismatchError,
@@ -30,6 +31,7 @@ import {
   sameEmulationClass,
   sameEmulationProfile,
   toViewport,
+  viewportFromProfileHint,
 } from './emulation-profile.js';
 import { raceAgainstTimeout } from './async-utils.js';
 import { isWorkerSessionProtocolFault } from './worker-session-protocol.js';
@@ -53,13 +55,21 @@ export class CapturingBrowser extends PlaywrightRuntime {
   private currentStory?: Story;
   private currentRetryCount = 0;
   private currentVariantKey: VariantKey = { isDefault: true, keys: [] };
-  private viewport?: import('../shared/types.js').Viewport;
+  private viewport?: Viewport;
   private readonly baseScreenshotOptions: StrictScreenshotOptions;
   private resourceWatcher?: ResourceWatcher;
   private navigator?: StoryNavigator;
   private touched = false;
   /** Whether this attempt resized the page without re-rendering the story. */
   private resizedInPlace = false;
+  /**
+   * The viewport the last root capture of each viewport profile hint used ('' for
+   * stories without one). Roots are sized to it before they render; a story
+   * whose viewport turns out different is resized after rendering, as before.
+   */
+  private readonly rootViewportGuesses = new Map<string, Viewport>();
+  /** The console listener of the running attempt, moved to each page a recreated context opens. */
+  private attemptConsole?: { listener: (message: BrowserConsoleMessage) => void; unsubscribe: () => void };
   private capturesInContext = 0;
 
   constructor(
@@ -86,6 +96,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
       ? toViewport(normalizeEmulationProfile(sessionOptions.viewport))
       : resolveViewport(this.baseScreenshotOptions.viewport, this.getDeviceDescriptors());
     this.capturesInContext = 0;
+    this.followConsoleToNewPage();
     await this.expose();
     this.resourceWatcher = new ResourceWatcher(this.page).init();
     this.navigator = new StoryNavigator(this.page, new URL(this.connection.url), this.workerId);
@@ -100,6 +111,31 @@ export class CapturingBrowser extends PlaywrightRuntime {
     } catch {
       // Browser cleanup remains authoritative when listener removal fails.
     }
+  }
+
+  /**
+   * Subscribes to the console for one attempt. An attempt can recreate the
+   * context (to switch emulation class), so the subscription moves to the new
+   * page; otherwise the story's logs from that render would be lost.
+   */
+  private subscribeAttemptConsole(listener: (message: BrowserConsoleMessage) => void) {
+    const subscription = { listener, unsubscribe: this.page.subscribeConsole(listener) };
+    this.attemptConsole = subscription;
+    return () => {
+      if (this.attemptConsole === subscription) this.attemptConsole = undefined;
+      subscription.unsubscribe();
+    };
+  }
+
+  private followConsoleToNewPage() {
+    const subscription = this.attemptConsole;
+    if (!subscription) return;
+    try {
+      subscription.unsubscribe();
+    } catch {
+      // The old page is closed; its listener went with it.
+    }
+    subscription.unsubscribe = this.page.subscribeConsole(subscription.listener);
   }
 
   private async expose() {
@@ -149,9 +185,11 @@ export class CapturingBrowser extends PlaywrightRuntime {
     }
   }
 
-  private async recycleContextIfNeeded() {
+  /** Recycles at the 128-capture boundary, opening the new context at the next capture's viewport when known. */
+  private async recycleContextIfNeeded(next?: { viewport: Viewport; known: boolean }) {
     if (this.capturesInContext < maximumCapturesPerContext) return;
-    await this.restartCaptureContext(undefined, this.viewport ? { viewport: this.viewport } : undefined);
+    const viewport = next?.known ? next.viewport : this.viewport;
+    await this.restartCaptureContext(undefined, viewport ? { viewport } : undefined);
   }
 
   private async setViewport(options: StrictScreenshotOptions, deadline: CaptureDeadline) {
@@ -180,11 +218,47 @@ export class CapturingBrowser extends PlaywrightRuntime {
     return true;
   }
 
-  /** Tags a variant with the emulation class it will capture in, so the queue can batch by class. */
+  /**
+   * Tags a variant with the viewport and emulation class it will capture in, so
+   * the queue can batch by class and the worker can size the page before render.
+   */
   private withEmulationClass(mergedRoot: ScreenshotOptions, variant: VariantKey): VariantKey {
     const options = mergeScreenshotOptions(this.baseScreenshotOptions, pickupWithVariantKey(mergedRoot, variant));
     const viewport = resolveViewport(options.viewport, this.getDeviceDescriptors());
-    return viewport ? { ...variant, emulationClass: emulationClassKey(normalizeEmulationProfile(viewport)) } : variant;
+    return viewport
+      ? { ...variant, emulationClass: emulationClassKey(normalizeEmulationProfile(viewport)), viewport }
+      : variant;
+  }
+
+  /**
+   * The viewport to render a capture at: a variant's own, resolved with its root.
+   * For a root it is a guess: the size the last root with the same hint used,
+   * or else the size the hint itself names.
+   */
+  private renderViewportFor(story: Story, variantKey: VariantKey): { viewport: Viewport; known: boolean } | undefined {
+    if (!variantKey.isDefault) return variantKey.viewport ? { viewport: variantKey.viewport, known: true } : undefined;
+    const guess =
+      this.rootViewportGuesses.get(story.viewportProfileHint ?? '') ??
+      viewportFromProfileHint(story.viewportProfileHint, this.getDeviceDescriptors());
+    return guess ? { viewport: guess, known: false } : undefined;
+  }
+
+  /**
+   * Sizes the page before the story renders, so it mounts at the size it is
+   * captured at, independent of what the worker captured before. Crossing an
+   * emulation class recreates the context, which is only worth it when the
+   * viewport is known; a guess for a root stays within the current class.
+   */
+  private async prepareRenderViewport(target: { viewport: Viewport; known: boolean }) {
+    const next = normalizeEmulationProfile(target.viewport);
+    const current = this.viewport ? normalizeEmulationProfile(this.viewport) : undefined;
+    if (current && sameEmulationProfile(current, next)) return;
+    if (current && !sameEmulationClass(current, next)) {
+      if (target.known) await this.restartCaptureContext(undefined, { viewport: target.viewport });
+      return;
+    }
+    await this.page.setViewport(target.viewport);
+    this.viewport = target.viewport;
   }
 
   private warnInvalidVariants(reason: InvalidVariantKeysReason | null) {
@@ -196,27 +270,30 @@ export class CapturingBrowser extends PlaywrightRuntime {
     }
   }
 
-  private async warnIfMissing(selector: string) {
-    if (this.currentStory && !(await this.page.elementExists(selector))) {
-      this.opt.logger.warn(`No matched element for "${selector}" in story "${this.currentStory.id}".`);
+  /** Applies one interaction; a missing target is warned about here and still fails the attempt. */
+  private async interact(selector: string, action: (selector: string) => Promise<void>) {
+    try {
+      await action(selector);
+    } catch (error) {
+      if (error instanceof InteractionTargetNotFoundError && this.currentStory) {
+        this.opt.logger.warn(`No matched element for "${selector}" in story "${this.currentStory.id}".`);
+      }
+      throw error;
     }
   }
 
   private async applyInteractions(options: StrictScreenshotOptions) {
     this.touched = false;
     if (options.hover) {
-      await this.warnIfMissing(options.hover);
-      await this.page.hover(options.hover);
+      await this.interact(options.hover, selector => this.page.hover(selector));
       this.touched = true;
     }
     if (options.focus) {
-      await this.warnIfMissing(options.focus);
-      await this.page.focus(options.focus);
+      await this.interact(options.focus, selector => this.page.focus(selector));
       this.touched = true;
     }
     if (options.click) {
-      await this.warnIfMissing(options.click);
-      await this.page.click(options.click);
+      await this.interact(options.click, selector => this.page.click(selector));
       this.touched = true;
     }
   }
@@ -261,7 +338,9 @@ export class CapturingBrowser extends PlaywrightRuntime {
       if (abandoned) fileSystem.releaseScreenshotBuffer(retainedBuffer);
     };
     const attempt = (async () => {
-      await measurePhase(phases, 'contextRecycle', () => this.recycleContextIfNeeded());
+      await measurePhase(phases, 'contextRecycle', () =>
+        this.recycleContextIfNeeded(this.renderViewportFor(story, variantKey)),
+      );
       const result = await this.captureAttempt(
         requestId,
         story,
@@ -329,7 +408,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
     phases?: CapturePhaseTimings,
   ): Promise<ScreenshotResult> {
     this.resourceWatcher!.clear();
-    const unsubscribeConsole = this.page.subscribeConsole((message: BrowserConsoleMessage) => {
+    const unsubscribeConsole = this.subscribeAttemptConsole((message: BrowserConsoleMessage) => {
       const text = `From ${requestId} (${message.type}): ${message.text}`;
       if (!forwardConsoleLogs) logger.debug(text);
       else if (message.type === 'warning') logger.warn(text);
@@ -341,6 +420,8 @@ export class CapturingBrowser extends PlaywrightRuntime {
     let attemptFailure: { error: unknown } | undefined;
 
     try {
+      const renderViewport = this.renderViewportFor(story, variantKey);
+      if (renderViewport) await measurePhase(phases, 'viewport', () => this.prepareRenderViewport(renderViewport));
       const emittedOptions = await measurePhase(phases, 'story', () => this.setCurrentStory(story, deadline));
       const rootOptions = this.navigator!.rootOptions ?? emittedOptions;
       const mergedRoot = mergeScreenshotOptions(this.baseScreenshotOptions, rootOptions);
@@ -358,14 +439,28 @@ export class CapturingBrowser extends PlaywrightRuntime {
         await Promise.race([this.waitForDebugInput(), deadline.interruption]);
         result = { buffer: null, succeeded: true, variantKeysToPush, defaultVariantSuffix: '' };
       } else if (await measurePhase(phases, 'viewport', () => this.setViewport(merged, deadline))) {
+        if (variantKey.isDefault && this.viewport) {
+          this.rootViewportGuesses.set(story.viewportProfileHint ?? '', this.viewport);
+        }
+        if (this.resizedInPlace) {
+          // The guess was wrong and the story mounted at another size. Render it
+          // again at this one, so what it captures does not depend on the
+          // capture before it. Only a wrong guess pays for this. The first
+          // selection must be completed before the story is selected again;
+          // nothing was captured, so no variant's reset hook runs.
+          await this.navigator!.completeCapture('');
+          await measurePhase(phases, 'story', () => this.setCurrentStory(story, deadline));
+          this.resizedInPlace = false;
+        }
         await measurePhase(phases, 'interactions', () => this.applyInteractions(merged));
         await measurePhase(phases, 'resources', () => this.waitForResources(merged, deadline));
         const visual = await measurePhase(phases, 'visualCommit', () =>
           this.page.waitForVisualCommit(
             {
-              // The story settled before readiness was published; a resize or an
-              // interaction since then gets the extra frame (see VisualCommitOptions).
-              frames: this.resizedInPlace || this.touched ? 2 : 1,
+              // The story settled at its capture size before readiness was
+              // published; only an interaction since then gets the extra frame
+              // (see VisualCommitOptions).
+              frames: this.touched ? 2 : 1,
               paintFallbackMs: 250,
               timeoutMs: deadline.remaining(3000),
             },

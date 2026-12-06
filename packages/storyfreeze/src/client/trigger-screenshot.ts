@@ -13,8 +13,15 @@ import {
   type StoryFreezePreviewStateV1,
 } from '../shared/preview-protocol.js';
 import { applyViewportFromGlobals, type StoryContextLike } from './resolve-viewport-globals.js';
-import { getWorkerSessionIdentity, initializeWorkerSessionController } from './worker-session-controller.js';
+import {
+  coreEventName,
+  defaultChannel,
+  getWorkerSessionIdentity,
+  initializeWorkerSessionController,
+  type PreviewChannel,
+} from './worker-session-controller.js';
 import { publishPreviewState, type PreviewStateTarget } from './preview-state-publisher.js';
+import { installTimerTracker, type TimerTracker } from './timer-settle.js';
 
 type Args<T> = T extends (...args: infer A) => unknown ? A : never;
 type Return<T> = T extends (...args: infer _A) => infer R ? R : never;
@@ -51,13 +58,8 @@ function setState(win: StoryFreezeWindow, state: StoryFreezePreviewStateV1) {
   publishPreviewState(win as PreviewStateTarget, state);
 }
 
-export function initializePreviewState() {
-  const win = getWindow();
-  const identity = getCaptureIdentity();
-  if (!win || !identity) return;
-  initializeWorkerSessionController(win);
-  setState(win, { ...createPreviewStateBase(identity.storyId, identity.requestId), status: 'booting' });
-}
+/** Channels the completion hook is installed on, so installing it again is a no-op. */
+const hookedChannels = new WeakSet<PreviewChannel>();
 
 function waitForDelayTime(time = 0, signal?: AbortSignal) {
   if (time <= 0 || signal?.aborted) return Promise.resolve();
@@ -186,4 +188,39 @@ export async function finalizeScreenshot(context: { id?: string; abortSignal?: A
     setState(win, { ...baseState, status: 'error', error: serializeError(error) });
     throw error;
   }
+}
+
+/**
+ * When the captured story reaches Storybook's `completing` phase, let the
+ * timer tracker end Storybook's fixed 100ms sleep as soon as the story's short
+ * timers have run (see timer-settle.ts).
+ */
+export function installStorybookCompletionHook(
+  tracker: TimerTracker,
+  channel: PreviewChannel | undefined = defaultChannel(),
+) {
+  if (!channel || hookedChannels.has(channel)) return undefined;
+  hookedChannels.add(channel);
+  const eventName = coreEventName('STORY_RENDER_PHASE_CHANGED');
+  const listener = (event: unknown) => {
+    const { newPhase, storyId } = (event ?? {}) as { newPhase?: unknown; storyId?: unknown };
+    if (newPhase !== 'completing' || typeof storyId !== 'string') return;
+    if (getCaptureIdentity()?.storyId !== storyId) return;
+    tracker.enterStorybookCompletion();
+  };
+  channel.on(eventName, listener);
+  return () => {
+    channel.off(eventName, listener);
+    hookedChannels.delete(channel);
+  };
+}
+
+export function initializePreviewState() {
+  const win = getWindow();
+  const identity = getCaptureIdentity();
+  if (!win || !identity) return;
+  const tracker = installTimerTracker(win as unknown as Parameters<typeof installTimerTracker>[0]);
+  initializeWorkerSessionController(win);
+  installStorybookCompletionHook(tracker);
+  setState(win, { ...createPreviewStateBase(identity.storyId, identity.requestId), status: 'booting' });
 }

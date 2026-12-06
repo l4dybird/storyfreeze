@@ -21,37 +21,45 @@ describe(waitForVisualCommitInPage, () => {
     } else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
   });
 
-  it('waits for image decoding and two animation frames', async () => {
-    const frames: FrameRequestCallback[] = [];
-    const decode = vi.fn(async () => {});
-    installDocument({ images: [{ complete: true, decode }] });
-    Object.defineProperty(globalThis, 'requestAnimationFrame', {
-      configurable: true,
-      value: (callback: FrameRequestCallback) => {
-        frames.push(callback);
-        return frames.length;
-      },
-    });
+  it.each([
+    { frames: undefined, expected: 2 },
+    { frames: 2 as const, expected: 2 },
+    { frames: 1 as const, expected: 1 },
+  ])(
+    'waits for image decoding and $expected animation frame(s) when frames is $frames',
+    async ({ frames, expected }) => {
+      const frameQueue: FrameRequestCallback[] = [];
+      const decode = vi.fn(async () => {});
+      installDocument({ images: [{ complete: true, decode }] });
+      Object.defineProperty(globalThis, 'requestAnimationFrame', {
+        configurable: true,
+        value: (callback: FrameRequestCallback) => {
+          frameQueue.push(callback);
+          return frameQueue.length;
+        },
+      });
 
-    let completed = false;
-    const waiting = waitForVisualCommitInPage({ paintFallbackMs: 250, timeoutMs: 3000 }).then(result => {
-      completed = true;
-      return result;
-    });
-    await vi.waitFor(() => expect(frames).toHaveLength(1));
-    frames.shift()!(0);
-    expect(completed).toBe(false);
-    expect(frames).toHaveLength(1);
-    frames.shift()!(16);
+      let completed = false;
+      const waiting = waitForVisualCommitInPage({ frames, paintFallbackMs: 250, timeoutMs: 3000 }).then(result => {
+        completed = true;
+        return result;
+      });
+      for (let frame = 0; frame < expected; frame += 1) {
+        await vi.waitFor(() => expect(frameQueue).toHaveLength(1));
+        expect(completed).toBe(false);
+        frameQueue.shift()!(0);
+      }
 
-    await expect(waiting).resolves.toMatchObject({
-      didTimeout: false,
-      imageCount: 1,
-      imageDecodeFailureCount: 0,
-      usedAnimationFrameFallback: false,
-    });
-    expect(decode).toHaveBeenCalledTimes(1);
-  });
+      await expect(waiting).resolves.toMatchObject({
+        didTimeout: false,
+        imageCount: 1,
+        imageDecodeFailureCount: 0,
+        usedAnimationFrameFallback: false,
+      });
+      expect(frameQueue).toHaveLength(0);
+      expect(decode).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('continues after an image decode failure', async () => {
     installDocument({ images: [{ complete: true, decode: vi.fn(async () => Promise.reject(new Error('decode'))) }] });

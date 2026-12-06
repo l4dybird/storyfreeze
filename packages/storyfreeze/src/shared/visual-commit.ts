@@ -1,4 +1,13 @@
 export type VisualCommitOptions = {
+  /**
+   * Animation frames to wait for. One is enough when nothing changed since the
+   * story settled: rAF callbacks queued by the story have run, and
+   * Page.captureScreenshot produces a fresh frame of the resulting DOM. After a
+   * resize or an interaction, the second frame lets ResizeObserver and
+   * IntersectionObserver callbacks of the first, and the renders they start,
+   * land before the capture. Defaults to 2.
+   */
+  frames?: 1 | 2;
   paintFallbackMs: number;
   timeoutMs: number;
 };
@@ -104,7 +113,13 @@ export async function waitForVisualCommitInPage(
       fallback.timer = setTimeout(() => finish(true), options.paintFallbackMs);
       controller.signal.addEventListener('abort', onAbort, { once: true });
       if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => requestAnimationFrame(() => finish(false)));
+        let remaining = options.frames ?? 2;
+        const onFrame = () => {
+          remaining -= 1;
+          if (remaining > 0) requestAnimationFrame(onFrame);
+          else finish(false);
+        };
+        requestAnimationFrame(onFrame);
       }
     });
 

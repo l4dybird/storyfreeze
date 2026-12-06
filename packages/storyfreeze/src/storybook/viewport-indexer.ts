@@ -536,8 +536,24 @@ export function analyzeStoryFile(code: string, fileName: string): StoryFileAnaly
   return { bindings, meta: bindings.get('default') ?? csfFactoryMeta(stories, bindings), stories };
 }
 
+/**
+ * Hints come only from `parameters.screenshot` and `globals.viewport`, so a file
+ * that never names either gets the default cost and no viewport hint. Skipping
+ * the second parse for it is safe unless an escape sequence could spell a key.
+ */
+function mayDeclareHints(code: string) {
+  return code.includes('screenshot') || code.includes('viewport') || code.includes('\\u') || code.includes('\\x');
+}
+
 export function addViewportProfileTags(code: string, fileName: string, options: IndexerOptions): IndexInput[] {
   const csf = loadCsf(code, { ...options, fileName }).parse();
+  if (!mayDeclareHints(code)) {
+    return csf.indexInputs.map(input =>
+      input.type !== 'story' || input.subtype === 'test'
+        ? input
+        : { ...input, tags: [...(input.tags ?? []), createStoryCostTag(estimateStoryCostMs({}))] },
+    );
+  }
   let analysis: StoryFileAnalysis;
   try {
     analysis = analyzeStoryFile(code, fileName);

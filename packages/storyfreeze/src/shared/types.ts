@@ -89,6 +89,12 @@ export type VariantKey = {
    * class recreates the browser context, so workers batch captures by class.
    */
   emulationClass?: string;
+  /**
+   * The viewport this variant captures at, resolved when its root was captured.
+   * The worker sizes the page, or switches context, before rendering the
+   * variant, so the story mounts at the size it is captured at.
+   */
+  viewport?: Viewport;
 };
 
 export interface Exposed {

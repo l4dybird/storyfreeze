@@ -10,6 +10,7 @@ import {
   type Request,
 } from 'playwright-core';
 import type { Viewport } from '../shared/types.js';
+import { InteractionTargetNotFoundError } from './errors.js';
 import {
   waitForVisualCommitInPage,
   waitForVisualCommitWithAbort,
@@ -121,10 +122,6 @@ export class PlaywrightCapturePage {
 
   currentUrl() {
     return this.rawPage.url();
-  }
-
-  async elementExists(selector: string) {
-    return (await this.rawPage.locator(selector).count()) > 0;
   }
 
   evaluate<Result>(fn: () => Result | Promise<Result>): Promise<Awaited<Result>>;
@@ -330,7 +327,7 @@ export class PlaywrightCapturePage {
     action: (element: ElementHandle<HTMLElement | SVGElement>) => Promise<void>,
   ) {
     const element = await this.rawPage.$(selector);
-    if (!element) throw new Error(`No element found for selector: ${selector}`);
+    if (!element) throw new InteractionTargetNotFoundError(selector);
     try {
       await action(element);
     } finally {

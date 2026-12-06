@@ -213,4 +213,92 @@ describe(CapturingBrowser, () => {
     await expect((browser as any).applyInteractions({ click: '#button' })).rejects.toThrow('detached');
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it('moves the attempt console subscription to the page a recreated context opens', () => {
+    const browser = new CapturingBrowser({ url: 'https://example.test' } as never, options(), 0);
+    const pageOf = () => {
+      const unsubscribe = vi.fn();
+      return { unsubscribe, subscribeConsole: vi.fn(() => unsubscribe) };
+    };
+    const first = pageOf();
+    const second = pageOf();
+    const listener = vi.fn();
+    (browser as any).capturePage = first;
+    const unsubscribe = (browser as any).subscribeAttemptConsole(listener);
+    expect(first.subscribeConsole).toHaveBeenCalledWith(listener);
+
+    (browser as any).capturePage = second;
+    (browser as any).followConsoleToNewPage();
+    expect(first.unsubscribe).toHaveBeenCalledOnce();
+    expect(second.subscribeConsole).toHaveBeenCalledWith(listener);
+
+    unsubscribe();
+    expect(second.unsubscribe).toHaveBeenCalledOnce();
+    (browser as any).followConsoleToNewPage();
+    expect(second.subscribeConsole).toHaveBeenCalledOnce();
+  });
+
+  it('follows the attempt console when a context boots mid-attempt', async () => {
+    const browser = new CapturingBrowser({ url: 'https://example.test' } as never, options(), 0);
+    const listener = vi.fn();
+    (browser as any).capturePage = { subscribeConsole: () => () => {} };
+    (browser as any).subscribeAttemptConsole(listener);
+    const subscribeConsole = vi.fn(() => () => {});
+    (browser as any).capturePage = { subscribeConsole, subscribeRequests: () => () => {} };
+    (browser as any).expose = vi.fn(async () => {});
+
+    await (browser as any).onBooted({ viewport: { width: 375, height: 667, deviceScaleFactor: 2, isMobile: true } });
+    expect(subscribeConsole).toHaveBeenCalledWith(listener);
+  });
+
+  it('opens the recycled context at the next capture viewport when it is known', async () => {
+    const browser = new CapturingBrowser({ url: 'https://example.test' } as never, options(), 0);
+    const restart = vi.fn(async () => {});
+    (browser as any).restartCaptureContext = restart;
+    (browser as any).viewport = { width: 1200, height: 800 };
+    (browser as any).capturesInContext = 128;
+    const mobile = { width: 375, height: 667, deviceScaleFactor: 2, isMobile: true };
+
+    await (browser as any).recycleContextIfNeeded({ viewport: mobile, known: true });
+    expect(restart).toHaveBeenLastCalledWith(undefined, { viewport: mobile });
+    await (browser as any).recycleContextIfNeeded({ viewport: mobile, known: false });
+    expect(restart).toHaveBeenLastCalledWith(undefined, { viewport: { width: 1200, height: 800 } });
+  });
+
+  it('renders a root again at its capture size when the guess was wrong', async () => {
+    const browser = new CapturingBrowser({ url: 'https://example.test' } as never, options(), 0);
+    const visualCommit = vi.fn(async () => ({ didTimeout: false }));
+    (browser as any).capturePage = {
+      subscribeConsole: () => () => {},
+      waitForVisualCommit: visualCommit,
+      screenshot: async () => Buffer.from('png'),
+    };
+    (browser as any).viewport = { width: 800, height: 600 };
+    (browser as any).resourceWatcher = {
+      clear: () => {},
+      waitForRequestsComplete: async () => ({ didTimeout: false }),
+    };
+    (browser as any).navigator = { rootOptions: undefined, completeCapture: async () => {} };
+    const render = vi.fn(async () => ({}));
+    (browser as any).setCurrentStory = render;
+    (browser as any).setViewport = vi.fn(async () => {
+      (browser as any).resizedInPlace = true;
+      (browser as any).viewport = { width: 1200, height: 800 };
+      return true;
+    });
+    const deadline = new CaptureDeadline(1000, 'story');
+    await (browser as any).captureAttempt(
+      'request',
+      { id: 'card--default', kind: 'Card', story: 'Default', version: 'v5' },
+      { isDefault: true, keys: [] },
+      new Logger('silent'),
+      false,
+      { releaseScreenshotBuffer: () => {} },
+      deadline,
+    );
+    deadline.dispose();
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(visualCommit).toHaveBeenCalledWith(expect.objectContaining({ frames: 1 }), expect.anything());
+    expect((browser as any).rootViewportGuesses.get('')).toEqual({ width: 1200, height: 800 });
+  });
 });

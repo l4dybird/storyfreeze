@@ -283,8 +283,10 @@ export class PlaywrightCapturePage {
 
   subscribeConsole(listener: (message: BrowserConsoleMessage) => void) {
     const onConsole = (message: ConsoleMessage) => listener({ text: message.text(), type: message.type() });
-    this.rawPage.on('console', onConsole);
-    return () => this.rawPage.off('console', onConsole);
+    // Unsubscribe from the page subscribed to, even after the context is recreated.
+    const page = this.rawPage;
+    page.on('console', onConsole);
+    return () => page.off('console', onConsole);
   }
 
   subscribeRequests(listeners: RequestListeners) {

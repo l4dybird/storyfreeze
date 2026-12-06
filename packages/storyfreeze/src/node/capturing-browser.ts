@@ -68,6 +68,8 @@ export class CapturingBrowser extends PlaywrightRuntime {
    * whose viewport turns out different is resized after rendering, as before.
    */
   private readonly rootViewportGuesses = new Map<string, Viewport>();
+  /** The console listener of the running attempt, moved to each page a recreated context opens. */
+  private attemptConsole?: { listener: (message: BrowserConsoleMessage) => void; unsubscribe: () => void };
   private capturesInContext = 0;
 
   constructor(
@@ -94,6 +96,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
       ? toViewport(normalizeEmulationProfile(sessionOptions.viewport))
       : resolveViewport(this.baseScreenshotOptions.viewport, this.getDeviceDescriptors());
     this.capturesInContext = 0;
+    this.followConsoleToNewPage();
     await this.expose();
     this.resourceWatcher = new ResourceWatcher(this.page).init();
     this.navigator = new StoryNavigator(this.page, new URL(this.connection.url), this.workerId);
@@ -108,6 +111,31 @@ export class CapturingBrowser extends PlaywrightRuntime {
     } catch {
       // Browser cleanup remains authoritative when listener removal fails.
     }
+  }
+
+  /**
+   * Subscribes to the console for one attempt. An attempt can recreate the
+   * context (to switch emulation class), so the subscription moves to the new
+   * page; otherwise the story's logs from that render would be lost.
+   */
+  private subscribeAttemptConsole(listener: (message: BrowserConsoleMessage) => void) {
+    const subscription = { listener, unsubscribe: this.page.subscribeConsole(listener) };
+    this.attemptConsole = subscription;
+    return () => {
+      if (this.attemptConsole === subscription) this.attemptConsole = undefined;
+      subscription.unsubscribe();
+    };
+  }
+
+  private followConsoleToNewPage() {
+    const subscription = this.attemptConsole;
+    if (!subscription) return;
+    try {
+      subscription.unsubscribe();
+    } catch {
+      // The old page is closed; its listener went with it.
+    }
+    subscription.unsubscribe = this.page.subscribeConsole(subscription.listener);
   }
 
   private async expose() {
@@ -157,9 +185,11 @@ export class CapturingBrowser extends PlaywrightRuntime {
     }
   }
 
-  private async recycleContextIfNeeded() {
+  /** Recycles at the 128-capture boundary, opening the new context at the next capture's viewport when known. */
+  private async recycleContextIfNeeded(next?: { viewport: Viewport; known: boolean }) {
     if (this.capturesInContext < maximumCapturesPerContext) return;
-    await this.restartCaptureContext(undefined, this.viewport ? { viewport: this.viewport } : undefined);
+    const viewport = next?.known ? next.viewport : this.viewport;
+    await this.restartCaptureContext(undefined, viewport ? { viewport } : undefined);
   }
 
   private async setViewport(options: StrictScreenshotOptions, deadline: CaptureDeadline) {
@@ -308,7 +338,9 @@ export class CapturingBrowser extends PlaywrightRuntime {
       if (abandoned) fileSystem.releaseScreenshotBuffer(retainedBuffer);
     };
     const attempt = (async () => {
-      await measurePhase(phases, 'contextRecycle', () => this.recycleContextIfNeeded());
+      await measurePhase(phases, 'contextRecycle', () =>
+        this.recycleContextIfNeeded(this.renderViewportFor(story, variantKey)),
+      );
       const result = await this.captureAttempt(
         requestId,
         story,
@@ -376,7 +408,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
     phases?: CapturePhaseTimings,
   ): Promise<ScreenshotResult> {
     this.resourceWatcher!.clear();
-    const unsubscribeConsole = this.page.subscribeConsole((message: BrowserConsoleMessage) => {
+    const unsubscribeConsole = this.subscribeAttemptConsole((message: BrowserConsoleMessage) => {
       const text = `From ${requestId} (${message.type}): ${message.text}`;
       if (!forwardConsoleLogs) logger.debug(text);
       else if (message.type === 'warning') logger.warn(text);
@@ -410,14 +442,22 @@ export class CapturingBrowser extends PlaywrightRuntime {
         if (variantKey.isDefault && this.viewport) {
           this.rootViewportGuesses.set(story.viewportProfileHint ?? '', this.viewport);
         }
+        if (this.resizedInPlace) {
+          // The guess was wrong and the story mounted at another size. Render it
+          // again at this one, so what it captures does not depend on the
+          // capture before it. Only a wrong guess pays for this.
+          await measurePhase(phases, 'story', () => this.setCurrentStory(story, deadline));
+          this.resizedInPlace = false;
+        }
         await measurePhase(phases, 'interactions', () => this.applyInteractions(merged));
         await measurePhase(phases, 'resources', () => this.waitForResources(merged, deadline));
         const visual = await measurePhase(phases, 'visualCommit', () =>
           this.page.waitForVisualCommit(
             {
-              // The story settled before readiness was published; a resize or an
-              // interaction since then gets the extra frame (see VisualCommitOptions).
-              frames: this.resizedInPlace || this.touched ? 2 : 1,
+              // The story settled at its capture size before readiness was
+              // published; only an interaction since then gets the extra frame
+              // (see VisualCommitOptions).
+              frames: this.touched ? 2 : 1,
               paintFallbackMs: 250,
               timeoutMs: deadline.remaining(3000),
             },

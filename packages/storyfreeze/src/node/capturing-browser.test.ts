@@ -278,8 +278,21 @@ describe(CapturingBrowser, () => {
       clear: () => {},
       waitForRequestsComplete: async () => ({ didTimeout: false }),
     };
-    (browser as any).navigator = { rootOptions: undefined, completeCapture: async () => {} };
-    const render = vi.fn(async () => ({}));
+    // Mirrors the worker-session protocol: a story cannot be selected again
+    // while the previous selection is still active.
+    const session = { active: false, completed: [] as string[] };
+    (browser as any).navigator = {
+      rootOptions: undefined,
+      completeCapture: async (variantId: string) => {
+        session.completed.push(variantId);
+        session.active = false;
+      },
+    };
+    const render = vi.fn(async () => {
+      if (session.active) throw new Error('Worker-session request r-1 is still active.');
+      session.active = true;
+      return {};
+    });
     (browser as any).setCurrentStory = render;
     (browser as any).setViewport = vi.fn(async () => {
       (browser as any).resizedInPlace = true;
@@ -298,6 +311,9 @@ describe(CapturingBrowser, () => {
     );
     deadline.dispose();
     expect(render).toHaveBeenCalledTimes(2);
+    // The first selection is completed without a variant id, so no reset hook runs;
+    // the capture's own cleanup then completes the second one as usual.
+    expect(session.completed).toEqual(['', 'path:[]']);
     expect(visualCommit).toHaveBeenCalledWith(expect.objectContaining({ frames: 1 }), expect.anything());
     expect((browser as any).rootViewportGuesses.get('')).toEqual({ width: 1200, height: 800 });
   });

@@ -445,7 +445,10 @@ export class CapturingBrowser extends PlaywrightRuntime {
         if (this.resizedInPlace) {
           // The guess was wrong and the story mounted at another size. Render it
           // again at this one, so what it captures does not depend on the
-          // capture before it. Only a wrong guess pays for this.
+          // capture before it. Only a wrong guess pays for this. The first
+          // selection must be completed before the story is selected again;
+          // nothing was captured, so no variant's reset hook runs.
+          await this.navigator!.completeCapture('');
           await measurePhase(phases, 'story', () => this.setCurrentStory(story, deadline));
           this.resizedInPlace = false;
         }

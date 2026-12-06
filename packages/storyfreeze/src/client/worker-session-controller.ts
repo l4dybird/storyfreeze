@@ -39,6 +39,7 @@ type EventName =
   | 'SET_CURRENT_STORY'
   | 'STORY_ERRORED'
   | 'STORY_MISSING'
+  | 'STORY_RENDER_PHASE_CHANGED'
   | 'STORY_THREW_EXCEPTION';
 
 const eventFallbacks: Record<EventName, string> = {
@@ -48,12 +49,17 @@ const eventFallbacks: Record<EventName, string> = {
   SET_CURRENT_STORY: 'setCurrentStory',
   STORY_ERRORED: 'storyErrored',
   STORY_MISSING: 'storyMissing',
+  STORY_RENDER_PHASE_CHANGED: 'storyRenderPhaseChanged',
   STORY_THREW_EXCEPTION: 'storyThrewException',
 };
 
 export function resolveCoreEvent(events: Record<string, unknown>, name: EventName): string {
   const candidate = events[name];
   return typeof candidate === 'string' && candidate.length > 0 ? candidate : eventFallbacks[name];
+}
+
+export function coreEventName(name: EventName): string {
+  return resolveCoreEvent(coreEvents, name);
 }
 
 function serializedError(error: unknown, fallback: string): SerializedError {

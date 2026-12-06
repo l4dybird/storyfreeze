@@ -58,6 +58,8 @@ export class CapturingBrowser extends PlaywrightRuntime {
   private resourceWatcher?: ResourceWatcher;
   private navigator?: StoryNavigator;
   private touched = false;
+  /** Whether this attempt resized the page without re-rendering the story. */
+  private resizedInPlace = false;
   private capturesInContext = 0;
 
   constructor(
@@ -154,6 +156,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
 
   private async setViewport(options: StrictScreenshotOptions, deadline: CaptureDeadline) {
     if (!this.currentStory) throw new InvalidCurrentStoryStateError();
+    this.resizedInPlace = false;
     const resolved = resolveViewport(options.viewport, this.getDeviceDescriptors());
     if (!resolved) {
       this.opt.logger.warn(
@@ -171,6 +174,7 @@ export class CapturingBrowser extends PlaywrightRuntime {
       } else {
         await this.page.setViewport(resolved);
         this.viewport = resolved;
+        this.resizedInPlace = true;
       }
     }
     return true;
@@ -357,7 +361,16 @@ export class CapturingBrowser extends PlaywrightRuntime {
         await measurePhase(phases, 'interactions', () => this.applyInteractions(merged));
         await measurePhase(phases, 'resources', () => this.waitForResources(merged, deadline));
         const visual = await measurePhase(phases, 'visualCommit', () =>
-          this.page.waitForVisualCommit({ paintFallbackMs: 250, timeoutMs: deadline.remaining(3000) }, deadline.signal),
+          this.page.waitForVisualCommit(
+            {
+              // The story settled before readiness was published; a resize or an
+              // interaction since then gets the extra frame (see VisualCommitOptions).
+              frames: this.resizedInPlace || this.touched ? 2 : 1,
+              paintFallbackMs: 250,
+              timeoutMs: deadline.remaining(3000),
+            },
+            deadline.signal,
+          ),
         );
         if (visual.didTimeout) this.opt.logger.warn(`Visual commit timed out for story ${story.id}; capturing anyway.`);
 

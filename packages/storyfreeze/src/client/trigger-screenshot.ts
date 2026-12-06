@@ -14,6 +14,7 @@ import {
 } from '../shared/preview-protocol.js';
 import { applyViewportFromGlobals, type StoryContextLike } from './resolve-viewport-globals.js';
 import {
+  coreEventName,
   defaultChannel,
   getWorkerSessionIdentity,
   initializeWorkerSessionController,
@@ -57,7 +58,8 @@ function setState(win: StoryFreezeWindow, state: StoryFreezePreviewStateV1) {
   publishPreviewState(win as PreviewStateTarget, state);
 }
 
-const STORY_RENDER_PHASE_CHANGED = 'storyRenderPhaseChanged';
+/** Channels the completion hook is installed on, so installing it again is a no-op. */
+const hookedChannels = new WeakSet<PreviewChannel>();
 
 function waitForDelayTime(time = 0, signal?: AbortSignal) {
   if (time <= 0 || signal?.aborted) return Promise.resolve();
@@ -197,15 +199,20 @@ export function installStorybookCompletionHook(
   tracker: TimerTracker,
   channel: PreviewChannel | undefined = defaultChannel(),
 ) {
-  if (!channel) return undefined;
+  if (!channel || hookedChannels.has(channel)) return undefined;
+  hookedChannels.add(channel);
+  const eventName = coreEventName('STORY_RENDER_PHASE_CHANGED');
   const listener = (event: unknown) => {
     const { newPhase, storyId } = (event ?? {}) as { newPhase?: unknown; storyId?: unknown };
     if (newPhase !== 'completing' || typeof storyId !== 'string') return;
     if (getCaptureIdentity()?.storyId !== storyId) return;
     tracker.enterStorybookCompletion();
   };
-  channel.on(STORY_RENDER_PHASE_CHANGED, listener);
-  return () => channel.off(STORY_RENDER_PHASE_CHANGED, listener);
+  channel.on(eventName, listener);
+  return () => {
+    channel.off(eventName, listener);
+    hookedChannels.delete(channel);
+  };
 }
 
 export function initializePreviewState() {

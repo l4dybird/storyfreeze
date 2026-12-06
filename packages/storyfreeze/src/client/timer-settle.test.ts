@@ -1,22 +1,37 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { installTimerTracker, STORYBOOK_ANIMATION_SLEEP_MS, TRACKED_TIMER_MAX_DELAY_MS } from './timer-settle.js';
 
+const FRAME_MS = 16;
+
+/** A host on the fake clock; without MessageChannel, yields fall back to a 0ms timer. */
 function createHost() {
   return {
-    setTimeout: globalThis.setTimeout.bind(globalThis) as typeof globalThis.setTimeout,
-    clearTimeout: globalThis.clearTimeout.bind(globalThis) as typeof globalThis.clearTimeout,
+    setTimeout: ((handler: () => void, timeout?: number, ...args: unknown[]) =>
+      globalThis.setTimeout(handler, timeout, ...args)) as typeof globalThis.setTimeout,
+    clearTimeout: ((id?: ReturnType<typeof setTimeout>) =>
+      globalThis.clearTimeout(id)) as typeof globalThis.clearTimeout,
     queueMicrotask: globalThis.queueMicrotask.bind(globalThis),
-    requestAnimationFrame: (callback: () => void) => globalThis.setTimeout(callback, 1),
+    requestAnimationFrame: (callback: () => void) => globalThis.setTimeout(callback, FRAME_MS),
+    cancelAnimationFrame: (handle: never) => globalThis.clearTimeout(handle),
   };
 }
 
-const elapsed = async (operation: Promise<unknown>) => {
-  const startedAt = Date.now();
-  await operation;
-  return Date.now() - startedAt;
-};
+function track<T>(promise: Promise<T>) {
+  const state = { done: false };
+  void promise.then(() => {
+    state.done = true;
+  });
+  return state;
+}
 
 describe(installTimerTracker, () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('waits for short timers and the short timers they schedule', async () => {
     const host = createHost();
     const tracker = installTimerTracker(host);
@@ -25,32 +40,110 @@ describe(installTimerTracker, () => {
       fired.push('first');
       host.setTimeout(() => fired.push('second'), 20);
     }, 20);
-
     expect(tracker.pendingCount()).toBe(1);
-    await tracker.settle(500);
 
+    const settled = track(tracker.settle(500));
+    await vi.advanceTimersByTimeAsync(30);
+    expect(fired).toEqual(['first']);
+    expect(settled.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(20 + FRAME_MS + 1);
     expect(fired).toEqual(['first', 'second']);
-    expect(tracker.pendingCount()).toBe(0);
+    expect(settled.done).toBe(true);
   });
 
   it('does not track long timers', async () => {
     const host = createHost();
     const tracker = installTimerTracker(host);
-    const timer = host.setTimeout(() => {}, TRACKED_TIMER_MAX_DELAY_MS + 1);
-
+    host.setTimeout(() => {}, TRACKED_TIMER_MAX_DELAY_MS + 1);
     expect(tracker.pendingCount()).toBe(0);
-    expect(await elapsed(tracker.settle(500))).toBeLessThan(80);
-    host.clearTimeout(timer);
+
+    const settled = track(tracker.settle(500));
+    await vi.advanceTimersByTimeAsync(FRAME_MS + 1);
+    expect(settled.done).toBe(true);
   });
 
   it('stops tracking a cleared timer', async () => {
     const host = createHost();
     const tracker = installTimerTracker(host);
-    const timer = host.setTimeout(() => {}, 50);
-    host.clearTimeout(timer);
-
+    host.clearTimeout(host.setTimeout(() => {}, 50));
     expect(tracker.pendingCount()).toBe(0);
-    expect(await elapsed(tracker.settle(500))).toBeLessThan(40);
+
+    const settled = track(tracker.settle(500));
+    await vi.advanceTimersByTimeAsync(FRAME_MS + 1);
+    expect(settled.done).toBe(true);
+  });
+
+  it('stops tracking a timer whose callback throws', async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    host.setTimeout(() => {
+      throw new Error('story bug');
+    }, 10);
+
+    await expect(vi.advanceTimersByTimeAsync(10)).rejects.toThrow('story bug');
+    expect(tracker.pendingCount()).toBe(0);
+  });
+
+  it('waits another frame when a timer starts and finishes within the quiet frame', async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    // A late effect starts a 0ms timer partway through the first quiet frame.
+    globalThis.setTimeout(() => host.setTimeout(() => {}, 0), 5);
+
+    const settled = track(tracker.settle(500));
+    await vi.advanceTimersByTimeAsync(FRAME_MS + 1);
+    expect(settled.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(FRAME_MS + 1);
+    expect(settled.done).toBe(true);
+  });
+
+  it('notices a timer that is started shortly after the settle begins', async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    let label = 'Loading';
+    // An effect React flushes a moment after Storybook reports completion.
+    globalThis.setTimeout(() => host.setTimeout(() => (label = 'Ready'), 20), 0);
+
+    const settled = track(tracker.settle(500));
+    await vi.advanceTimersByTimeAsync(20 + 2 * FRAME_MS + 2);
+    expect(label).toBe('Ready');
+    expect(settled.done).toBe(true);
+  });
+
+  it('gives up when the budget runs out', async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    const poll = () => host.setTimeout(poll, 10);
+    poll();
+
+    const settled = track(tracker.settle(60));
+    await vi.advanceTimersByTimeAsync(55);
+    expect(settled.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(settled.done).toBe(true);
+  });
+
+  it('returns as soon as it is aborted, also while waiting for a quiet frame', async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    const controller = new AbortController();
+
+    const settled = track(tracker.settle(500, controller.signal));
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled.done).toBe(true);
+  });
+
+  it('returns as soon as it is aborted while yielding to queued tasks', async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    const controller = new AbortController();
+
+    const settled = track(tracker.settle(500, controller.signal));
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled.done).toBe(true);
   });
 
   it("ends Storybook's sleep once the story's short timers have run", async () => {
@@ -60,14 +153,13 @@ describe(installTimerTracker, () => {
     host.setTimeout(() => (label = 'Ready'), 25);
 
     tracker.enterStorybookCompletion();
-    const startedAt = Date.now();
-    const sleep = new Promise<string>(resolve => host.setTimeout(() => resolve(label), STORYBOOK_ANIMATION_SLEEP_MS));
-    const cap = host.setTimeout(() => {}, 5000);
+    const labels: string[] = [];
+    host.setTimeout(() => labels.push(label), STORYBOOK_ANIMATION_SLEEP_MS);
+    host.setTimeout(() => {}, 5000);
     expect(tracker.pendingCount()).toBe(1);
 
-    await expect(sleep).resolves.toBe('Ready');
-    expect(Date.now() - startedAt).toBeLessThan(STORYBOOK_ANIMATION_SLEEP_MS - 20);
-    host.clearTimeout(cap);
+    await vi.advanceTimersByTimeAsync(25 + 2 * FRAME_MS);
+    expect(labels).toEqual(['Ready']);
   });
 
   it("keeps Storybook's 100ms as the cap for a story that keeps starting timers", async () => {
@@ -80,62 +172,37 @@ describe(installTimerTracker, () => {
     poll();
 
     tracker.enterStorybookCompletion();
-    const took = await elapsed(new Promise(resolve => host.setTimeout(resolve, STORYBOOK_ANIMATION_SLEEP_MS)));
+    let woke = false;
+    host.setTimeout(() => (woke = true), STORYBOOK_ANIMATION_SLEEP_MS);
+    await vi.advanceTimersByTimeAsync(STORYBOOK_ANIMATION_SLEEP_MS - 1);
+    expect(woke).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(woke).toBe(true);
     polling = false;
-    expect(took).toBeGreaterThanOrEqual(STORYBOOK_ANIMATION_SLEEP_MS - 5);
-    expect(took).toBeLessThan(STORYBOOK_ANIMATION_SLEEP_MS + 60);
+  });
+
+  it("honours clearTimeout on Storybook's shortened sleep", async () => {
+    const host = createHost();
+    const tracker = installTimerTracker(host);
+    tracker.enterStorybookCompletion();
+    let woke = false;
+    const sleep = host.setTimeout(() => (woke = true), STORYBOOK_ANIMATION_SLEEP_MS);
+    host.clearTimeout(sleep);
+
+    await vi.advanceTimersByTimeAsync(2 * STORYBOOK_ANIMATION_SLEEP_MS);
+    expect(woke).toBe(false);
   });
 
   it('tracks timers again once Storybook has yielded', async () => {
     const host = createHost();
     const tracker = installTimerTracker(host);
     tracker.enterStorybookCompletion();
-    const storybookTimer = host.setTimeout(() => {}, 50);
+    host.setTimeout(() => {}, 50);
     expect(tracker.pendingCount()).toBe(0);
 
     await Promise.resolve();
-    const storyTimer = host.setTimeout(() => {}, 50);
+    host.setTimeout(() => {}, 50);
     expect(tracker.pendingCount()).toBe(1);
-    host.clearTimeout(storybookTimer);
-    host.clearTimeout(storyTimer);
-  });
-
-  it('gives up when the budget runs out', async () => {
-    const host = createHost();
-    const tracker = installTimerTracker(host);
-    let polling = true;
-    const poll = () => {
-      if (polling) host.setTimeout(poll, 10);
-    };
-    poll();
-
-    const took = await elapsed(tracker.settle(60));
-    polling = false;
-    expect(took).toBeGreaterThanOrEqual(55);
-    expect(took).toBeLessThan(200);
-  });
-
-  it('stops waiting when aborted', async () => {
-    const host = createHost();
-    const tracker = installTimerTracker(host);
-    const timer = host.setTimeout(() => {}, 90);
-    const controller = new AbortController();
-    const settling = tracker.settle(500, controller.signal);
-    controller.abort();
-
-    expect(await elapsed(settling)).toBeLessThan(60);
-    host.clearTimeout(timer);
-  });
-
-  it('notices a timer that is started shortly after the settle begins', async () => {
-    const host = createHost();
-    const tracker = installTimerTracker(host);
-    let label = 'Loading';
-    // An effect React flushes a moment after Storybook reports completion.
-    globalThis.setTimeout(() => host.setTimeout(() => (label = 'Ready'), 20), 0);
-
-    await tracker.settle(500);
-    expect(label).toBe('Ready');
   });
 
   it('installs once per host', () => {

@@ -1,4 +1,13 @@
 export type VisualCommitOptions = {
+  /**
+   * Animation frames to wait for. One is enough when nothing changed since the
+   * story settled: rAF callbacks queued by the story have run, and
+   * Page.captureScreenshot produces a fresh frame of the resulting DOM. After a
+   * resize or an interaction, the second frame lets ResizeObserver and
+   * IntersectionObserver callbacks of the first, and the renders they start,
+   * land before the capture. Defaults to 2.
+   */
+  frames?: 1 | 2;
   paintFallbackMs: number;
   timeoutMs: number;
 };
@@ -6,7 +15,6 @@ export type VisualCommitOptions = {
 export type VisualCommitResult = {
   didTimeout: boolean;
   elapsedMs: number;
-  finiteAnimationCount: number;
   fontsStatus: FontFaceSetLoadStatus | 'unsupported';
   imageCount: number;
   imageDecodeFailureCount: number;
@@ -25,7 +33,6 @@ export async function waitForVisualCommitInPage(
   let didTimeout = false;
   let imageDecodeFailureCount = 0;
   let usedAnimationFrameFallback = false;
-  let finiteAnimationCount = 0;
   const images = Array.from(document.images);
 
   const abortError = () => controller.signal.reason ?? new Error('Visual commit wait was aborted.');
@@ -81,35 +88,6 @@ export async function waitForVisualCommitInPage(
     }
   };
 
-  // Storybook waits for finite animations after a fixed 100ms sleep in every
-  // render. StoryFreeze publishes readiness before that sleep, so it waits for
-  // the same animations here, after the frame that lets effects start them.
-  const animationRoots = () => {
-    const roots: Array<Document | ShadowRoot> = [document];
-    for (let index = 0; index < roots.length; index += 1) {
-      for (const element of Array.from(roots[index].querySelectorAll('*'))) {
-        if (element.shadowRoot) roots.push(element.shadowRoot);
-      }
-    }
-    return roots;
-  };
-  const isFiniteRunning = (animation: Animation) => {
-    if (animation.playState !== 'running') return false;
-    const timing = animation.effect?.getComputedTiming();
-    return !!timing && timing.iterations !== Infinity && timing.endTime !== Infinity;
-  };
-  const waitForFiniteAnimations = async () => {
-    if (typeof document.getAnimations !== 'function') return;
-    for (;;) {
-      const running = animationRoots()
-        .flatMap(root => (typeof root.getAnimations === 'function' ? root.getAnimations() : []))
-        .filter(isFiniteRunning);
-      if (running.length === 0) return;
-      finiteAnimationCount += running.length;
-      await raceWithAbort(Promise.allSettled(running.map(animation => animation.finished)));
-    }
-  };
-
   const waitForPaint = () =>
     new Promise<void>((resolve, reject) => {
       let finished = false;
@@ -134,10 +112,14 @@ export async function waitForVisualCommitInPage(
       };
       fallback.timer = setTimeout(() => finish(true), options.paintFallbackMs);
       controller.signal.addEventListener('abort', onAbort, { once: true });
-      // One frame is enough: rAF callbacks queued by the story have run, and
-      // Page.captureScreenshot produces a fresh frame of the resulting DOM.
       if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => finish(false));
+        let remaining = options.frames ?? 2;
+        const onFrame = () => {
+          remaining -= 1;
+          if (remaining > 0) requestAnimationFrame(onFrame);
+          else finish(false);
+        };
+        requestAnimationFrame(onFrame);
       }
     });
 
@@ -152,7 +134,6 @@ export async function waitForVisualCommitInPage(
     if ('fonts' in document) await raceWithAbort(document.fonts.ready).then(() => {});
     await Promise.all(images.map(waitForImage));
     await waitForPaint();
-    await waitForFiniteAnimations();
   } catch (error) {
     if (externalSignal?.aborted) throw externalSignal.reason;
     if (!didTimeout) throw error;
@@ -164,7 +145,6 @@ export async function waitForVisualCommitInPage(
   return {
     didTimeout,
     elapsedMs: performance.now() - startedAt,
-    finiteAnimationCount,
     fontsStatus: 'fonts' in document ? document.fonts.status : 'unsupported',
     imageCount: images.length,
     imageDecodeFailureCount,

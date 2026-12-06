@@ -78,7 +78,7 @@ function selectionStoryId(selection: unknown): string | undefined {
   return typeof storyId === 'string' ? storyId : undefined;
 }
 
-function defaultChannel(): PreviewChannel | undefined {
+export function defaultChannel(): PreviewChannel | undefined {
   try {
     return addons.getChannel() as PreviewChannel;
   } catch {

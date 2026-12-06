@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { STORYFREEZE_PREVIEW_STATE_GLOBAL } from '../shared/preview-protocol.js';
 import { createBaseScreenshotOptions } from '../shared/screenshot-options-helper.js';
-import { finalizeScreenshot, triggerScreenshot } from './trigger-screenshot.js';
+import { installTimerTracker, STORYBOOK_ANIMATION_SLEEP_MS } from './timer-settle.js';
+import { finalizeScreenshot, installStorybookCompletionHook, triggerScreenshot } from './trigger-screenshot.js';
 
 describe(finalizeScreenshot, () => {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -102,5 +103,73 @@ describe(finalizeScreenshot, () => {
       status: 'error',
       error: { name: 'Error', message: 'wait failed' },
     });
+  });
+});
+
+describe(installStorybookCompletionHook, () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+
+  function setup(storyId: string, requestId: string) {
+    const host = {
+      setTimeout: globalThis.setTimeout.bind(globalThis) as typeof globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout.bind(globalThis) as typeof globalThis.clearTimeout,
+      queueMicrotask: globalThis.queueMicrotask.bind(globalThis),
+      requestAnimationFrame: (callback: () => void) => globalThis.setTimeout(callback, 1),
+      getBaseScreenshotOptions: vi.fn(async () => ({})),
+      getCurrentVariantKey: vi.fn(async () => ({ isDefault: true, keys: [] })),
+    };
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: host });
+    Object.defineProperty(globalThis, 'location', {
+      configurable: true,
+      value: { href: `https://example.test/iframe.html?id=${storyId}&storyfreezeRequestId=${requestId}` },
+    });
+    const listeners: Array<(...args: unknown[]) => void> = [];
+    const channel = {
+      on: (_event: string, listener: (...args: unknown[]) => void) => listeners.push(listener),
+      off: () => {},
+      emit: (_event: string, ...args: unknown[]) => listeners.forEach(listener => listener(...args)),
+    };
+    const tracker = installTimerTracker(host);
+    installStorybookCompletionHook(tracker, channel);
+    const state = () => (host as Record<string, any>)[STORYFREEZE_PREVIEW_STATE_GLOBAL];
+    const completing = (id = storyId) =>
+      channel.emit('storyRenderPhaseChanged', { newPhase: 'completing', storyId: id });
+    return { host, tracker, state, completing };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+    if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation);
+    else Reflect.deleteProperty(globalThis, 'location');
+  });
+
+  it("ends Storybook's sleep after the story's short timers, then publishes ready from afterEach", async () => {
+    const { host, state, completing } = setup('card--async', 'r-1');
+    triggerScreenshot({ fullPage: true }, { id: 'card--async' });
+    let label = 'Loading';
+    host.setTimeout(() => (label = 'Ready'), 25);
+    const startedAt = Date.now();
+
+    completing();
+    // Storybook's runPhase starts its sleep right after emitting the event; afterEach hooks follow it.
+    const labelAfterSleep = await new Promise<string>(resolve =>
+      host.setTimeout(() => resolve(label), STORYBOOK_ANIMATION_SLEEP_MS),
+    );
+    expect(labelAfterSleep).toBe('Ready');
+    expect(Date.now() - startedAt).toBeLessThan(STORYBOOK_ANIMATION_SLEEP_MS - 20);
+    await finalizeScreenshot({ id: 'card--async' });
+
+    expect(state()).toMatchObject({ status: 'ready', requestId: 'r-1', options: { fullPage: true } });
+  });
+
+  it('leaves the sleep alone for a story other than the one being captured', async () => {
+    const { host, completing } = setup('card--wanted', 'r-2');
+    const startedAt = Date.now();
+    completing('card--other');
+    await new Promise<void>(resolve => host.setTimeout(resolve, STORYBOOK_ANIMATION_SLEEP_MS));
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(STORYBOOK_ANIMATION_SLEEP_MS - 5);
   });
 });

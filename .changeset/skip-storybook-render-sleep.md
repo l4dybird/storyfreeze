@@ -1,0 +1,5 @@
+---
+'storyfreeze': minor
+---
+
+Capture each story up to 100ms sooner. When a render reaches its `completing` phase, Storybook sleeps a fixed 100ms before it checks for animations and runs `afterEach` hooks, and every capture waited for it. StoryFreeze now ends that sleep as soon as the timers of up to 100ms the story started, including the ones they start in turn, have run, and never later than Storybook's 100ms. Readiness is still published from `afterEach`, after the story's own `afterEach` hooks, and network requests are still awaited unless `--disable-wait-assets` is set. The visual commit waits for one painted frame instead of two, then for finite animations. Other async work that used to finish inside the sleep, such as a Web Worker or `requestIdleCallback`, is no longer awaited; use `waitFor`, or `delay: 100` (`--delay 100`) to restore a fixed wait. On a benchmark of 216 captures, the median capture took 118ms instead of 207ms with one worker, and a four-worker run on two CPUs took 29% less time. Every screenshot matched 0.4.1 pixel for pixel across 13 runs at one, four, and eight workers.

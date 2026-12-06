@@ -21,7 +21,7 @@ describe(waitForVisualCommitInPage, () => {
     } else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
   });
 
-  it('waits for image decoding and two animation frames', async () => {
+  it('waits for image decoding and one animation frame', async () => {
     const frames: FrameRequestCallback[] = [];
     const decode = vi.fn(async () => {});
     installDocument({ images: [{ complete: true, decode }] });
@@ -39,18 +39,63 @@ describe(waitForVisualCommitInPage, () => {
       return result;
     });
     await vi.waitFor(() => expect(frames).toHaveLength(1));
-    frames.shift()!(0);
     expect(completed).toBe(false);
-    expect(frames).toHaveLength(1);
-    frames.shift()!(16);
+    frames.shift()!(0);
 
     await expect(waiting).resolves.toMatchObject({
       didTimeout: false,
+      finiteAnimationCount: 0,
       imageCount: 1,
       imageDecodeFailureCount: 0,
       usedAnimationFrameFallback: false,
     });
+    expect(frames).toHaveLength(0);
     expect(decode).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for running finite animations, including ones in shadow roots, after the frame', async () => {
+    const animation = (iterations: number, playState: AnimationPlayState = 'running') => {
+      let finish = () => {};
+      const finished = new Promise<void>(resolve => (finish = resolve));
+      return {
+        playState,
+        finished,
+        finish,
+        effect: { getComputedTiming: () => ({ iterations, endTime: iterations === Infinity ? Infinity : 300 }) },
+      };
+    };
+    const inDocument = animation(1);
+    const infinite = animation(Infinity);
+    const paused = animation(1, 'paused');
+    const inShadow = animation(2);
+    const shadowRoot = { getAnimations: () => [inShadow], querySelectorAll: () => [] };
+    installDocument({
+      getAnimations: () => [inDocument, infinite, paused],
+      querySelectorAll: () => [{ shadowRoot }, { shadowRoot: null }],
+    });
+    Object.defineProperty(globalThis, 'requestAnimationFrame', {
+      configurable: true,
+      value: (callback: FrameRequestCallback) => {
+        callback(0);
+        return 1;
+      },
+    });
+
+    let completed = false;
+    const waiting = waitForVisualCommitInPage({ paintFallbackMs: 250, timeoutMs: 3000 }).then(result => {
+      completed = true;
+      return result;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(completed).toBe(false);
+    inDocument.finish();
+    inDocument.playState = 'finished';
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(completed).toBe(false);
+    inShadow.finish();
+    inShadow.playState = 'finished';
+
+    await expect(waiting).resolves.toMatchObject({ didTimeout: false, finiteAnimationCount: 2 });
   });
 
   it('continues after an image decode failure', async () => {
@@ -162,6 +207,7 @@ describe(waitForVisualCommitInPage, () => {
     resolveOperation({
       didTimeout: false,
       elapsedMs: 1,
+      finiteAnimationCount: 0,
       fontsStatus: 'loaded',
       imageCount: 0,
       imageDecodeFailureCount: 0,

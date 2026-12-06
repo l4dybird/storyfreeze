@@ -618,17 +618,17 @@ to `--out-dir`. `durationMs` and worker `busyMs` are the worker's own time: PNG
 writes run in the background, so `write` is reported separately and a capture is
 recorded once its PNG has landed. Attempt phases are:
 
-| Phase            | Time spent                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------ |
-| `contextRecycle` | Recreating the browser context after 128 captures                                    |
-| `story`          | Selecting the story and waiting for Storybook render, `play`, `delay`, and `waitFor` |
-| `viewport`       | Resizing, or recreating the context when a mobile, touch, or DPR boundary is crossed |
-| `interactions`   | `hover`, `focus`, and `click`                                                        |
-| `resources`      | Waiting for requested assets                                                         |
-| `visualCommit`   | Waiting for fonts, images, decoding, and painted frames                              |
-| `screenshot`     | Chromium screenshot, including waiting for output buffer budget                      |
-| `cleanup`        | Pointer reset and Preview protocol completion                                        |
-| `write`          | Background atomic PNG write, from start until the file lands                         |
+| Phase            | Time spent                                                                                         |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| `contextRecycle` | Recreating the browser context after 128 captures                                                  |
+| `story`          | Selecting the story and waiting for Storybook render, `play`, short timers, `delay`, and `waitFor` |
+| `viewport`       | Resizing, or recreating the context when a mobile, touch, or DPR boundary is crossed               |
+| `interactions`   | `hover`, `focus`, and `click`                                                                      |
+| `resources`      | Waiting for requested assets                                                                       |
+| `visualCommit`   | Waiting for fonts, images, decoding, a painted frame, and finite animations                        |
+| `screenshot`     | Chromium screenshot, including waiting for output buffer budget                                    |
+| `cleanup`        | Pointer reset and Preview protocol completion                                                      |
+| `write`          | Background atomic PNG write, from start until the file lands                                       |
 
 ## Tips
 
@@ -684,6 +684,13 @@ RUN apt-get update -y \
 ```
 
 ### Full control the screenshot timing
+
+StoryFreeze captures a story once its render, `play`, and `afterEach` hooks are
+done and the timers of up to 100ms it started have run, waiting at most 100ms
+for those timers. Network requests in flight are awaited as well, unless
+`--disable-wait-assets` is set. Other async work, such as a Web Worker or
+`requestIdleCallback`, is not awaited: use `waitFor`, or `delay` (`--delay 100`
+restores the fixed 100ms wait of StoryFreeze 0.4).
 
 Sometimes you may want to full-manage the timing of performing screenshot.
 Use the `waitFor` option if you think so. This parameter accepts function returning `Promise` or name of function should points a global function to return `Promise`.

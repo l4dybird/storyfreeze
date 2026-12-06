@@ -403,7 +403,7 @@ Returns whether current process runs in StoryFreeze browser. It's useful to chan
 
 <!-- inject:clihelp -->
 ```txt
-storyfreeze (storyfreeze v0.4.1)
+storyfreeze (storyfreeze v0.5.0)
 USAGE:
   storyfreeze <OPTIONS> [<storybook-url>]
 
